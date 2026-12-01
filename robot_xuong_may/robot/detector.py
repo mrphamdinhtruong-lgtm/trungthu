@@ -181,7 +181,14 @@ class OnnxDetector:
                     raise
         if self._sess is None:
             import cv2
-            self._net = cv2.dnn.readNetFromONNX(str(p))
+            import numpy as np
+            try:                                   # OpenCV DNN chỉ là dự phòng: thử chạy 1 lần ngay khi nạp
+                self._net = cv2.dnn.readNetFromONNX(str(p))
+                self._net.setInput(np.zeros((1, 3, self.shape[0], self.shape[1]), np.float32))
+                self._net.forward()
+            except cv2.error as exc:
+                raise RuntimeError(f"OpenCV {cv2.__version__} không chạy được {p.name} bằng DNN – cài onnxruntime: "
+                                   f"pip install onnxruntime  ({str(exc).strip().splitlines()[-1][:120]})") from None
             self.backend = "opencv-dnn"
         log.info("Nạp %s (%s): lớp %s, ảnh %s, phiên bản %s", p.name, self.backend, self.names,
                  self.shape, self.version)

@@ -1,5 +1,5 @@
-# ---- Chạy trên Raspberry Pi 4 (Raspberry Pi OS Bookworm 64-bit, Python 3.11) ----
-# picamera2 cài bằng apt (python3-picamera2) -> tạo venv với --system-site-packages
+# ---- Laptop / máy Windows (trên Raspberry Pi dùng requirements-pi.txt qua scripts/install_pi.sh) ----
+# (Raspberry Pi: numpy/opencv/picamera2 lấy từ apt, KHÔNG cài bằng file này)
 numpy
 opencv-python
 pillow
