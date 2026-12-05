@@ -91,7 +91,7 @@ robot_xuong_may/
 ├── examples/                # 4 bài tập cho người mới: camera, nhận diện, gửi lệnh Arduino, máy trạng thái
 ├── tests/                   # 128 kiểm thử tự động (pytest), gồm chạy firmware trên ATmega328P mô phỏng
 ├── docs/                    # WIRING.md, NAVIGATION.md, SAC_DOB.md, TRAINING.md, ảnh
-└── scripts/                 # install_pi.sh, robot-autostart.desktop
+└── scripts/                 # install_pi.sh, menu.sh (ROBOT MENU), tao_bieu_tuong.sh, robot-autostart.desktop
 ```
 
 ## 4. Cài đặt (trên Raspberry Pi 4)
@@ -104,6 +104,11 @@ source .venv/bin/activate
 Bật camera/I2C nếu cần: `sudo raspi-config` → Interface Options. Kiểm tra: `rpicam-hello -t 3000`, `i2cdetect -y 1`.
 
 Chạy thử **không cần phần cứng** (laptop/Pi): `python main.py --sim` – phím **O** đặt/xóa người chắn đường.
+
+**ROBOT MENU – không cần gõ lệnh** (người mới dùng Pi): chạy 1 lần `bash scripts/tao_bieu_tuong.sh` → trên màn hình
+nền Pi có biểu tượng **ROBOT MENU**; bấm đúp rồi gõ số: 1 cập nhật code (`git pull`) · 2 thử camera 30 khung ·
+3 xem camera trực tiếp · 4 kiểm tra nguồn điện (giải mã `get_throttled` tiếng Việt) · 5 kiểm tra Arduino (không quay bánh) ·
+6 kiểm thử phần mềm · 7 giao diện mô phỏng. Terminal mới gõ `robot` = vào thư mục dự án + bật `.venv`.
 
 ## 5. Quy trình chạy thử từng bước (commissioning)
 

@@ -80,6 +80,7 @@ hoặc sửa file `.ino`.
 | `tools/compass_calibrate.py` | *(dự phòng)* thử / hiệu chuẩn la bàn từ GY-271 nối Pi – không cần khi dùng MPU-6050 |
 | `training/capture_images.py` | chụp ảnh bằng camera robot (đưa nhóm train dùng) |
 | `scripts/install_pi.sh` | cài đặt Pi lần đầu |
+| `scripts/tao_bieu_tuong.sh` → `scripts/menu.sh` | tạo biểu tượng **ROBOT MENU** trên màn hình nền Pi: bấm đúp, gõ số để thử camera / nguồn điện / Arduino / cập nhật code – không cần gõ lệnh |
 
 ### D. Chạy trên LAPTOP (không cần robot)
 
