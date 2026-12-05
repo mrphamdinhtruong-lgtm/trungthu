@@ -34,29 +34,38 @@ def _webcam_apis():
     if sys.platform.startswith("win"):
         return [getattr(cv2, "CAP_DSHOW", None), getattr(cv2, "CAP_MSMF", None), None]
     if sys.platform.startswith("linux"):
-        return [getattr(cv2, "CAP_V4L2", None), None]
+        # Chỉ V4L2: thử thêm GStreamer / Orbbec (CAP_ANY) rất chậm và in hàng loạt cảnh báo trên Raspberry Pi
+        v4l2 = getattr(cv2, "CAP_V4L2", None)
+        return [v4l2] if v4l2 is not None else [None]
     return [None]
 
 
 class _QuietCV:
-    """Tắt tạm các dòng WARN/ERROR của OpenCV khi dò camera không tồn tại (làm người mới tưởng lỗi)."""
+    """Tắt tạm các dòng WARN/ERROR của OpenCV khi dò camera không tồn tại (làm người mới tưởng lỗi).
+
+    OpenCV cài bằng pip có cv2.utils.logging.setLogLevel; OpenCV cài bằng apt (Raspberry Pi OS) chỉ có
+    cv2.setLogLevel(mức) – trả về mức cũ (0 = im lặng)."""
 
     def __enter__(self):
         import cv2
-        self._lg = getattr(getattr(cv2, "utils", None), "logging", None)
-        self._old = None
-        if self._lg is not None:
-            try:
-                self._old = self._lg.getLogLevel()
-                self._lg.setLogLevel(self._lg.LOG_LEVEL_SILENT)
-            except Exception:
-                self._lg = None
+        self._restore = None
+        lg = getattr(getattr(cv2, "utils", None), "logging", None)
+        try:
+            if lg is not None and hasattr(lg, "setLogLevel"):
+                old = lg.getLogLevel()
+                lg.setLogLevel(lg.LOG_LEVEL_SILENT)
+                self._restore = lambda: lg.setLogLevel(old)
+            elif hasattr(cv2, "setLogLevel"):
+                old = cv2.setLogLevel(0)
+                self._restore = lambda: cv2.setLogLevel(old)
+        except Exception:
+            self._restore = None
         return self
 
     def __exit__(self, *exc):
-        if self._lg is not None and self._old is not None:
+        if self._restore is not None:
             try:
-                self._lg.setLogLevel(self._old)
+                self._restore()
             except Exception:
                 pass
         return False
@@ -77,8 +86,11 @@ def open_webcam(index: int):
 
 def list_webcams(max_index: int = 5):
     """Dò các webcam đang cắm: [(số thứ tự, rộng, cao)]. Laptop: 0 thường là camera liền máy, 1 là camera USB rời."""
+    import sys
     found = []
     for i in range(max_index):
+        if sys.platform.startswith("linux") and not Path(f"/dev/video{i}").exists():
+            continue                                   # Linux: không có thiết bị -> khỏi thử (nhanh, không cảnh báo)
         cap = open_webcam(i)
         try:
             if cap is not None and cap.isOpened():
