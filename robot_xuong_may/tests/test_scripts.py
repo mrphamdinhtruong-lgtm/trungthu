@@ -66,6 +66,13 @@ def test_menu_runs_tools_and_guards_display(tmp_path):
     assert "Chưa có mục '9'" in out
 
 
+def test_menu_flash_asks_before_flashing(tmp_path):
+    proj, env = _fake_project(tmp_path, "0x0")
+    out = _menu(proj, env, "8\n\n\n8\nc\n\n0\n")              # lần 1: Enter = hủy; lần 2: c = nạp
+    assert "Đã hủy." in out
+    assert out.count("PYTHON flash_arduino.py") == 1
+
+
 def test_menu_without_install_says_so(tmp_path):
     proj, env = _fake_project(tmp_path, "0x0")
     shutil.rmtree(proj / ".venv")

@@ -59,6 +59,7 @@ while true; do
   echo "   5) Kiểm tra Arduino qua USB (chỉ đọc thông số, KHÔNG quay bánh)"
   echo "   6) Kiểm thử phần mềm (2–3 phút)"
   echo "   7) Chạy thử giao diện robot ở chế độ MÔ PHỎNG (không cần phần cứng)"
+  echo "   8) NẠP FIRMWARE cho Arduino (Arduino mới / sau khi đổi cấu hình)"
   echo "   0) Thoát"
   echo "--------------------------------------------------------------"
   read -r -p "   Gõ SỐ rồi nhấn Enter: " chon
@@ -77,8 +78,18 @@ while true; do
     5) python tools/motor_test.py params ;;
     6) python -m pytest -q ;;
     7) if co_man_hinh; then python main.py --sim; else can_man_hinh; fi ;;
+    8)
+      echo "Nạp firmware cho Arduino UNO đang cắm USB vào Pi (biên dịch + nạp + kiểm tra, khoảng 1 phút)."
+      echo "Tắt robot / các mục khác đang dùng Arduino trước khi nạp."
+      read -r -p "Gõ  c  rồi Enter để nạp (Enter không để hủy): " xac_nhan
+      if [ "$xac_nhan" = "c" ] || [ "$xac_nhan" = "C" ]; then
+        python flash_arduino.py && echo && echo "=> Nạp xong. Chọn mục 5 để xem thông tin Arduino."
+      else
+        echo "Đã hủy."
+      fi
+      ;;
     0|q|Q) exit 0 ;;
-    *) echo "Chưa có mục '$chon' – gõ một số từ 0 đến 7." ;;
+    *) echo "Chưa có mục '$chon' – gõ một số từ 0 đến 8." ;;
   esac
   echo
   read -r -p "Nhấn Enter để quay lại menu..." _
