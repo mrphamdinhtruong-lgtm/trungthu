@@ -16,6 +16,7 @@ XỬ LÝ MẤT HÌNH:
 from __future__ import annotations
 
 import logging
+import os
 import threading
 import time
 from pathlib import Path
@@ -104,6 +105,20 @@ def list_webcams(max_index: int = 5):
     return found
 
 
+def _csi_camera_num() -> Optional[int]:
+    """Số thứ tự Camera Module (cáp dẹt CSI) trong danh sách libcamera; None nếu chỉ có webcam USB.
+
+    libcamera >= 0.8 liệt kê cả webcam USB (Id có chữ "usb"), nhưng đọc webcam USB qua picamera2 chỉ được
+    ~3–6 khung/giây (giải nén MJPEG bằng phần mềm) -> chế độ "auto" để webcam USB cho OpenCV V4L2 (~30 khung/giây).
+    """
+    os.environ.setdefault("LIBCAMERA_LOG_LEVELS", "*:WARN")
+    from picamera2 import Picamera2
+    for i, info in enumerate(Picamera2.global_camera_info()):
+        if "usb" not in str(info.get("Id", "")).lower():
+            return int(info.get("Num", i))
+    return None
+
+
 class Camera:
     def __init__(self, backend: str = "auto", index: int = 0, width: int = 640, height: int = 480,
                  flip: str = "", video_path: Optional[str] = None, image_fps: float = 2.0):
@@ -143,7 +158,12 @@ class Camera:
             self._open_opencv(src)
         elif self.backend in ("auto", "picamera2"):
             try:
-                self._open_picamera2()
+                num = 0
+                if self.backend == "auto":
+                    num = _csi_camera_num()
+                    if num is None:
+                        raise RuntimeError("không có Camera Module cáp dẹt – webcam USB đọc bằng OpenCV")
+                self._open_picamera2(num)
             except Exception as exc:
                 if self.backend == "picamera2":
                     raise RuntimeError(f"Không mở được Camera Module (picamera2): {exc}") from exc
@@ -159,9 +179,10 @@ class Camera:
         self.active_backend = "images"
         log.info("Nguồn ảnh: %s (%d ảnh, %.1f ảnh/s)", folder, len(self._images), self.image_fps)
 
-    def _open_picamera2(self) -> None:
+    def _open_picamera2(self, num: int = 0) -> None:
+        os.environ.setdefault("LIBCAMERA_LOG_LEVELS", "*:WARN")   # bớt các dòng INFO của libcamera
         from picamera2 import Picamera2  # cài sẵn trên Raspberry Pi OS
-        cam = Picamera2()
+        cam = Picamera2(num)
         # "RGB888" của picamera2 cho mảng thứ tự B,G,R -> dùng thẳng với OpenCV
         conf = cam.create_video_configuration(main={"size": (self.width, self.height), "format": "RGB888"},
                                               buffer_count=4)

@@ -101,7 +101,7 @@ PI_KI = 8.0
 # =====================================================================
 # [D] CAMERA & YOLO (Raspberry Pi)
 # =====================================================================
-CAMERA_BACKEND = "auto"             # "auto" | "picamera2" (Camera Module 2) | "opencv" (USB webcam)
+CAMERA_BACKEND = "auto"             # "auto" (có cáp dẹt -> picamera2, chỉ webcam USB -> OpenCV) | "picamera2" | "opencv"
 CAMERA_INDEX = 0                    # Số webcam khi dùng OpenCV: laptop 0 = camera liền máy, 1 = webcam USB rời
                                     # (xem danh sách: python examples/01_xem_camera.py --list; hoặc chạy với --camera 1)
 FRAME_WIDTH = 640
