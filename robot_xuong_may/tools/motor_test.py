@@ -27,6 +27,7 @@ PROJECT_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_DIR))
 
 from robot import config as cfg  # noqa: E402
+from robot import fwconfig  # noqa: E402
 from robot.kinematics import MecanumKinematics  # noqa: E402
 from robot.sac_dob import MODE_NAMES  # noqa: E402
 from robot.serial_link import PortError, SerialLink  # noqa: E402
@@ -281,7 +282,32 @@ def cmd_tune(link, args):
     print("Lưu ý: tham số mất khi reset Arduino – muốn lưu hãy sửa robot/config.py rồi flash_arduino.py")
 
 
+def describe_arduino(link) -> bool:
+    """In thông tin Arduino (firmware, mã cấu hình, MPU-6050). Trả về True nếu mọi thứ khớp."""
+    info = link.info or {}
+    expected = fwconfig.config_hash(cfg)
+    hash_ok = info.get("hash") == expected
+    who = info.get("imu", 0)
+    print(f"  Cổng         : {link.port}")
+    print(f"  Firmware     : {info.get('name', '?')} phiên bản {info.get('version', '?')}")
+    print(f"  Mã cấu hình  : Arduino {info.get('hash', '?')} / robot/config.py {expected}  -> "
+          + ("KHỚP" if hash_ok else "KHÁC – nạp lại: python flash_arduino.py"))
+    if not cfg.IMU_ENABLE:
+        print("  MPU-6050     : không dùng (IMU_ENABLE = False)")
+        imu_ok = True
+    else:
+        imu_ok = who != 0                     # firmware gửi WHO_AM_I của chip; 0 = không thấy
+        print("  MPU-6050     : " + ((f"CÓ (WHO_AM_I = 0x{who:02X})"
+                                     + ("" if who == 0x68 else " – chip tương thích/nhái, vẫn dùng được")) if imu_ok
+                                    else "KHÔNG THẤY – kiểm tra dây VCC 5V, GND, SDA->A4, SCL->A5"))
+    ok = hash_ok and imu_ok
+    print("  => " + ("Arduino SẴN SÀNG." if ok else "Cần xử lý mục báo ở trên."))
+    return ok
+
+
 def cmd_params(link, args):
+    describe_arduino(link)
+    print("  Tham số điều khiển trên Arduino:")
     p = link.query_params()
     for k, v in p.items():
         print(f"  {k:6s} = {v:g}")
