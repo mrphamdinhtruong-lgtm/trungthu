@@ -1,0 +1,15 @@
+# =====================================================================
+#  THƯ VIỆN CHO RASPBERRY PI 4 (Raspberry Pi OS Bookworm 64-bit) – dùng bởi scripts/install_pi.sh
+#
+#  numpy, opencv, pillow, picamera2 cài bằng APT (python3-numpy python3-opencv python3-pil
+#  python3-picamera2) và venv tạo với --system-site-packages -> dùng chung bản của hệ thống.
+#  KHÔNG pip install numpy / opencv-python trên Pi: numpy khác bản hệ thống làm picamera2 báo lỗi
+#  "numpy.dtype size changed, may indicate binary incompatibility".
+#  Cài bằng:  bash scripts/install_pi.sh   (tự khóa numpy đúng bản của hệ thống rồi mới pip install)
+# =====================================================================
+pyserial
+smbus2
+onnxruntime          # chạy models/best.onnx (KHÔNG cần torch trên Pi)
+matplotlib           # vẽ đồ thị trong tools/
+RPLCD                # (tùy chọn) LCD 16x2 I2C
+pytest               # kiểm thử phần mềm
