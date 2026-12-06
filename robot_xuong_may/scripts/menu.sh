@@ -47,6 +47,30 @@ kiem_tra_nguon() {
   fi
 }
 
+chan_doan_usb() {
+  echo "--- 1. Thiết bị USB đang cắm (lsusb) ---"
+  lsusb 2>/dev/null || echo "  (không có lệnh lsusb)"
+  echo
+  echo "--- 2. Cổng serial (Arduino) ---"
+  python -c "from robot.serial_link import describe_ports; print(describe_ports())"
+  echo
+  echo "--- 3. Quyền dùng cổng serial (cần nhóm dialout) ---"
+  if id -nG | grep -qw dialout; then echo "  OK: $(id -un) thuộc nhóm dialout"; else
+    echo "  !! $(id -un) CHƯA thuộc nhóm dialout -> chạy lại scripts/install_pi.sh rồi khởi động lại Pi"; fi
+  echo
+  echo "--- 4. Dịch vụ ModemManager (có thể chiếm cổng ttyACM khi vừa cắm) ---"
+  echo "  $(systemctl is-active ModemManager 2>/dev/null || true)  (active = đang chạy; inactive/unknown = không có)"
+  echo
+  echo "--- 5. Nhật ký USB / điện áp gần nhất của Linux ---"
+  local pat="usb [0-9]|cdc_acm|ttyACM|ttyUSB|ch341|volt|disconnect" log
+  log=$(journalctl -k -b --no-pager -n 600 2>/dev/null | grep -iE "$pat" | tail -n 25)
+  [ -n "$log" ] || log=$(dmesg 2>/dev/null | grep -iE "$pat" | tail -n 25)
+  if [ -n "$log" ]; then echo "$log"; else echo "  (không đọc được nhật ký – cần quyền: sudo dmesg | tail -40)"; fi
+  echo
+  echo "--- 6. Nguồn điện ---"
+  kiem_tra_nguon
+}
+
 while true; do
   clear
   echo "=============================================================="
@@ -60,6 +84,7 @@ while true; do
   echo "   6) Kiểm thử phần mềm (2–3 phút)"
   echo "   7) Chạy thử giao diện robot ở chế độ MÔ PHỎNG (không cần phần cứng)"
   echo "   8) NẠP FIRMWARE cho Arduino (Arduino mới / sau khi đổi cấu hình)"
+  echo "   9) Chẩn đoán USB / Arduino (khi mục 5 hoặc 8 báo lỗi) – chụp màn hình gửi người viết code"
   echo "   0) Thoát"
   echo "--------------------------------------------------------------"
   read -r -p "   Gõ SỐ rồi nhấn Enter: " chon
@@ -88,8 +113,9 @@ while true; do
         echo "Đã hủy."
       fi
       ;;
+    9) chan_doan_usb ;;
     0|q|Q) exit 0 ;;
-    *) echo "Chưa có mục '$chon' – gõ một số từ 0 đến 8." ;;
+    *) echo "Chưa có mục '$chon' – gõ một số từ 0 đến 9." ;;
   esac
   echo
   read -r -p "Nhấn Enter để quay lại menu..." _

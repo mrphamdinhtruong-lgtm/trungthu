@@ -117,6 +117,27 @@ def run(cmd, check=True, capture=False):
     return res
 
 
+UPLOAD_HELP = """[flash] NẠP THẤT BẠI (Arduino không trả lời bộ nạp: "not in sync", "Broken pipe"...). Thường do:
+  1. NGUỒN Pi YẾU (biểu tượng tia sét vàng / "Low voltage"): cổng USB sụt áp khi Arduino khởi động lại
+     -> dùng nguồn 5,1 V – 3 A chính hãng; rút bớt thiết bị USB khác (webcam...) rồi nạp lại.
+  2. CÁP USB kém / lỏng: thay cáp ngắn có truyền dữ liệu, cắm cổng USB khác của Pi.
+  3. Chương trình khác đang mở cổng Arduino (robot đang chạy, Serial Monitor, ROBOT MENU mục 5...): đóng lại.
+  4. Arduino ĐÃ có firmware đúng thì KHÔNG cần nạp: ROBOT MENU mục 5 báo "KHỚP" là dùng được.
+  Chẩn đoán chi tiết (Pi): ROBOT MENU mục 9."""
+
+
+def upload(cli: str, port: str, tries: int = 2, wait_s: float = 5.0) -> bool:
+    """Nạp firmware; lỗi thoáng qua (Arduino vừa cắm, cổng đang bị dò) -> chờ rồi thử lại 1 lần."""
+    for n in range(1, tries + 1):
+        if run([cli, "upload", "-p", port, "--fqbn", FQBN, str(SKETCH_DIR)], check=False).returncode == 0:
+            return True
+        if n < tries:
+            info(f"Nạp lỗi – chờ {wait_s:.0f} s rồi thử lại (lần {n + 1}/{tries}) ...")
+            time.sleep(wait_s)
+    print(UPLOAD_HELP)
+    return False
+
+
 def ensure_core(cli: str) -> None:
     res = run([cli, "core", "list"], check=False, capture=True)
     if "arduino:avr" in (res.stdout or ""):
@@ -202,7 +223,8 @@ def main() -> int:
         print(f"[flash] LỖI CỔNG: {why}\n        Các cổng đang có:\n{describe_ports()}\n"
               "        Xem lại bằng: python -m serial.tools.list_ports -v")
         return 3
-    run([cli, "upload", "-p", port, "--fqbn", FQBN, str(SKETCH_DIR)])
+    if not upload(cli, port):
+        return 5
     info("Nạp xong.")
 
     # 6) Kiểm tra

@@ -59,11 +59,11 @@ def test_menu_power_check(tmp_path, val, expect):
 
 def test_menu_runs_tools_and_guards_display(tmp_path):
     proj, env = _fake_project(tmp_path, "0x0")
-    out = _menu(proj, env, "2\n\n3\n\n5\n\n7\n\n9\n\n0\n")
+    out = _menu(proj, env, "2\n\n3\n\n5\n\n7\n\n42\n\n0\n")
     assert "PYTHON examples/01_xem_camera.py --frames 30" in out
     assert "PYTHON tools/motor_test.py params" in out
     assert out.count("phải chạy trên MÀN HÌNH Pi") == 2          # mục 3 và 7 cần màn hình
-    assert "Chưa có mục '9'" in out
+    assert "Chưa có mục '42'" in out
 
 
 def test_menu_flash_asks_before_flashing(tmp_path):
@@ -91,3 +91,18 @@ def test_desktop_icon_and_alias_once(tmp_path):
     assert "Name=ROBOT MENU" in desk and f"{proj}/scripts/menu.sh" in desk
     assert (home / ".local/share/applications/robot-menu.desktop").exists()
     assert (home / ".bashrc").read_text().count("alias robot=") == 1
+
+
+def test_menu_usb_diagnosis(tmp_path):
+    proj, env = _fake_project(tmp_path, "0x50005")
+    bin_ = tmp_path / "bin"
+    for name, body in {"lsusb": "echo 'Bus 001 Device 005: ID 2341:0043 Arduino SA Uno R3'",
+                       "journalctl": "echo 'usb 1-1.3: USB disconnect, device number 5'; "
+                                     "echo 'hwmon hwmon1: Undervoltage detected!'",
+                       "systemctl": "echo inactive"}.items():
+        (bin_ / name).write_text("#!/bin/sh\n" + body + "\n")
+        (bin_ / name).chmod(0o755)
+    out = _menu(proj, env, "9\n\n0\n")
+    assert "2341:0043 Arduino" in out and "USB disconnect" in out and "Undervoltage detected" in out
+    assert "ĐANG THIẾU ĐIỆN" in out and "inactive" in out
+    assert "PYTHON -c" in out                        # liệt kê cổng serial bằng Python của .venv
