@@ -108,7 +108,7 @@ Chạy thử **không cần phần cứng** (laptop/Pi): `python main.py --sim` 
 **ROBOT MENU – không cần gõ lệnh** (người mới dùng Pi): chạy 1 lần `bash scripts/tao_bieu_tuong.sh` → trên màn hình
 nền Pi có biểu tượng **ROBOT MENU**; bấm đúp rồi gõ số: 1 cập nhật code (`git pull`) · 2 thử camera 30 khung ·
 3 xem camera trực tiếp · 4 kiểm tra nguồn điện (giải mã `get_throttled` tiếng Việt) · 5 kiểm tra Arduino (không quay bánh) ·
-6 kiểm thử phần mềm · 7 giao diện mô phỏng · 8 nạp firmware Arduino (Arduino mới / đổi cấu hình). Terminal mới gõ `robot` = vào thư mục dự án + bật `.venv`.
+6 kiểm thử phần mềm · 7 giao diện mô phỏng · 8 nạp firmware Arduino (Arduino mới / đổi cấu hình) · 9 chẩn đoán USB/Arduino · 10 thử phần cứng (con quay, encoder, chiều quay bánh, nhận dạng, so sánh PI/SAC/SAC+DOB – có hỏi xác nhận an toàn). Terminal mới gõ `robot` = vào thư mục dự án + bật `.venv`.
 
 ## 5. Quy trình chạy thử từng bước (commissioning)
 

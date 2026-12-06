@@ -71,6 +71,55 @@ chan_doan_usb() {
   kiem_tra_nguon
 }
 
+xac_nhan_quay() {    # $1 = lời nhắc an toàn; trả về 0 nếu người dùng gõ c
+  echo "!! $1"
+  read -r -p "Gõ  c  rồi Enter để chạy (Enter không để hủy): " xn
+  if [ "$xn" = "c" ] || [ "$xn" = "C" ]; then return 0; fi
+  echo "Đã hủy."
+  return 1
+}
+
+menu_phan_cung() {   # Phần 6 – thử phần cứng (tools/motor_test.py)
+  while true; do
+    clear
+    echo "=============================================================="
+    echo "   THỬ PHẦN CỨNG (Phần 6) – Arduino cắm USB vào Pi"
+    echo "=============================================================="
+    echo "   1) Con quay MPU-6050: xoay TAY sang trái 90° (bánh KHÔNG quay)"
+    echo "   2) Encoder: quay TAY 1 bánh đúng 10 vòng (bánh KHÔNG quay bằng điện)"
+    echo "   3) Chiều quay từng bánh            – BÁNH QUAY, phải KÊ ROBOT LÊN"
+    echo "   4) Thử con lăn mecanum trên sàn    – robot CHẠY chậm, trống 1 m"
+    echo "   5) Nhận dạng động cơ (~1 phút)     – BÁNH QUAY, phải KÊ ROBOT LÊN"
+    echo "   6) So sánh PI / SAC / SAC+DOB      – BÁNH QUAY, phải KÊ ROBOT LÊN"
+    echo "   0) Quay lại menu chính"
+    echo "--------------------------------------------------------------"
+    read -r -p "   Gõ SỐ rồi nhấn Enter: " pc
+    echo
+    case "$pc" in
+      1) python tools/motor_test.py imu ;;
+      2)
+        read -r -p "Bánh số mấy? 1=trước-trái 2=trước-phải 3=sau-trái 4=sau-phải: " b
+        case "$b" in
+          1|2|3|4) python tools/motor_test.py count --wheel $((b - 1)) --turns 10 ;;
+          *) echo "Chỉ gõ 1, 2, 3 hoặc 4." ;;
+        esac
+        ;;
+      3) xac_nhan_quay "Bật pin động cơ, KÊ ROBOT LÊN cho 4 bánh không chạm sàn." \
+           && python tools/motor_test.py dir ;;
+      4) xac_nhan_quay "Đặt robot trên sàn, xung quanh trống 1 m, tay sẵn sàng tắt pin." \
+           && python tools/motor_test.py pattern ;;
+      5) xac_nhan_quay "Bật pin động cơ, KÊ ROBOT LÊN cho 4 bánh không chạm sàn." \
+           && python tools/motor_test.py ident ;;
+      6) xac_nhan_quay "Bật pin động cơ, KÊ ROBOT LÊN cho 4 bánh không chạm sàn." \
+           && python tools/motor_test.py step --modes 0 1 2 ;;
+      0|q|Q) return ;;
+      *) echo "Chưa có mục '$pc' – gõ một số từ 0 đến 6." ;;
+    esac
+    echo
+    read -r -p "Nhấn Enter để quay lại..." _
+  done
+}
+
 while true; do
   clear
   echo "=============================================================="
@@ -85,6 +134,7 @@ while true; do
   echo "   7) Chạy thử giao diện robot ở chế độ MÔ PHỎNG (không cần phần cứng)"
   echo "   8) NẠP FIRMWARE cho Arduino (Arduino mới / sau khi đổi cấu hình)"
   echo "   9) Chẩn đoán USB / Arduino (khi mục 5 hoặc 8 báo lỗi) – chụp màn hình gửi người viết code"
+  echo "  10) THỬ PHẦN CỨNG – Phần 6: con quay, encoder, chiều quay bánh, SAC-DOB"
   echo "   0) Thoát"
   echo "--------------------------------------------------------------"
   read -r -p "   Gõ SỐ rồi nhấn Enter: " chon
@@ -114,8 +164,9 @@ while true; do
       fi
       ;;
     9) chan_doan_usb ;;
+    10) menu_phan_cung; continue ;;
     0|q|Q) exit 0 ;;
-    *) echo "Chưa có mục '$chon' – gõ một số từ 0 đến 9." ;;
+    *) echo "Chưa có mục '$chon' – gõ một số từ 0 đến 10." ;;
   esac
   echo
   read -r -p "Nhấn Enter để quay lại menu..." _

@@ -106,3 +106,21 @@ def test_menu_usb_diagnosis(tmp_path):
     assert "2341:0043 Arduino" in out and "USB disconnect" in out and "Undervoltage detected" in out
     assert "ĐANG THIẾU ĐIỆN" in out and "inactive" in out
     assert "PYTHON -c" in out                        # liệt kê cổng serial bằng Python của .venv
+
+
+def test_hardware_submenu(tmp_path):
+    proj, env = _fake_project(tmp_path, "0x0")
+    keys = ("10\n"
+            "1\n\n"            # con quay: chạy ngay (không quay bánh)
+            "2\n2\n\n"        # encoder bánh số 2 -> --wheel 1
+            "2\n7\n\n"        # số bánh sai
+            "3\n\n\n"         # chiều quay: Enter = hủy
+            "5\nc\n\n"        # nhận dạng: c = chạy
+            "0\n"              # về menu chính
+            "0\n")
+    out = _menu(proj, env, keys)
+    assert "PYTHON tools/motor_test.py imu" in out
+    assert "PYTHON tools/motor_test.py count --wheel 1 --turns 10" in out
+    assert "Chỉ gõ 1, 2, 3 hoặc 4." in out
+    assert "Đã hủy." in out and "PYTHON tools/motor_test.py dir" not in out
+    assert "PYTHON tools/motor_test.py ident" in out
