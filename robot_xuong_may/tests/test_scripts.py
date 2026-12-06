@@ -1,0 +1,126 @@
+# -*- coding: utf-8 -*-
+"""Script bash cho Raspberry Pi: cú pháp, MENU ROBOT (giải mã nguồn điện), tạo biểu tượng màn hình nền."""
+import os
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+BASH = shutil.which("bash")
+pytestmark = pytest.mark.skipif(BASH is None or os.name == "nt", reason="cần bash (Linux / Raspberry Pi)")
+
+
+@pytest.mark.parametrize("script", sorted(p.name for p in (ROOT / "scripts").glob("*.sh")))
+def test_syntax(script):
+    subprocess.run([BASH, "-n", str(ROOT / "scripts" / script)], check=True)
+
+
+def _fake_project(tmp_path, throttled):
+    proj = tmp_path / "proj"
+    (proj / "scripts").mkdir(parents=True)
+    for name in ("menu.sh", "tao_bieu_tuong.sh"):
+        shutil.copy(ROOT / "scripts" / name, proj / "scripts" / name)
+    venv = proj / ".venv" / "bin"
+    venv.mkdir(parents=True)
+    (venv / "activate").write_text(f'export PATH="{venv}:$PATH"\n')
+    (venv / "python").write_text("#!/bin/sh\necho PYTHON \"$@\"\n")
+    (venv / "python").chmod(0o755)
+    bin_ = tmp_path / "bin"
+    bin_.mkdir()
+    (bin_ / "vcgencmd").write_text(
+        "#!/bin/sh\ncase \"$1\" in get_throttled) echo throttled=%s;; measure_temp) echo \"temp=50.0'C\";; esac\n"
+        % throttled)
+    (bin_ / "vcgencmd").chmod(0o755)
+    env = dict(os.environ, PATH=f"{bin_}{os.pathsep}{os.environ['PATH']}", TERM="dumb", HOME=str(tmp_path / "home"))
+    env.pop("DISPLAY", None)
+    env.pop("WAYLAND_DISPLAY", None)
+    return proj, env
+
+
+def _menu(proj, env, keys):
+    r = subprocess.run([BASH, str(proj / "scripts" / "menu.sh")], input=keys, capture_output=True,
+                       text=True, env=env, timeout=30)
+    assert r.returncode == 0, r.stderr
+    return r.stdout
+
+
+@pytest.mark.parametrize("val,expect", [
+    ("0x0", "TỐT: nguồn ổn định"),
+    ("0x50000", "Đã TỪNG thiếu điện"),
+    ("0x50005", "ĐANG THIẾU ĐIỆN"),
+])
+def test_menu_power_check(tmp_path, val, expect):
+    proj, env = _fake_project(tmp_path, val)
+    out = _menu(proj, env, "4\n\n0\n")
+    assert expect in out and f"throttled={val}" in out
+
+
+def test_menu_runs_tools_and_guards_display(tmp_path):
+    proj, env = _fake_project(tmp_path, "0x0")
+    out = _menu(proj, env, "2\n\n3\n\n5\n\n7\n\n42\n\n0\n")
+    assert "PYTHON examples/01_xem_camera.py --frames 30" in out
+    assert "PYTHON tools/motor_test.py params" in out
+    assert out.count("phải chạy trên MÀN HÌNH Pi") == 2          # mục 3 và 7 cần màn hình
+    assert "Chưa có mục '42'" in out
+
+
+def test_menu_flash_asks_before_flashing(tmp_path):
+    proj, env = _fake_project(tmp_path, "0x0")
+    out = _menu(proj, env, "8\n\n\n8\nc\n\n0\n")              # lần 1: Enter = hủy; lần 2: c = nạp
+    assert "Đã hủy." in out
+    assert out.count("PYTHON flash_arduino.py") == 1
+
+
+def test_menu_without_install_says_so(tmp_path):
+    proj, env = _fake_project(tmp_path, "0x0")
+    shutil.rmtree(proj / ".venv")
+    r = subprocess.run([BASH, str(proj / "scripts" / "menu.sh")], input="\n", capture_output=True, text=True, env=env)
+    assert r.returncode == 1 and "install_pi.sh" in r.stdout
+
+
+def test_desktop_icon_and_alias_once(tmp_path):
+    proj, env = _fake_project(tmp_path, "0x0")
+    home = Path(env["HOME"])
+    home.mkdir()
+    for _ in range(2):                                            # chạy 2 lần: không thêm trùng alias
+        subprocess.run([BASH, str(proj / "scripts" / "tao_bieu_tuong.sh")], check=True, env=env,
+                       capture_output=True)
+    desk = (home / "Desktop" / "robot-menu.desktop").read_text()
+    assert "Name=ROBOT MENU" in desk and f"{proj}/scripts/menu.sh" in desk
+    assert (home / ".local/share/applications/robot-menu.desktop").exists()
+    assert (home / ".bashrc").read_text().count("alias robot=") == 1
+
+
+def test_menu_usb_diagnosis(tmp_path):
+    proj, env = _fake_project(tmp_path, "0x50005")
+    bin_ = tmp_path / "bin"
+    for name, body in {"lsusb": "echo 'Bus 001 Device 005: ID 2341:0043 Arduino SA Uno R3'",
+                       "journalctl": "echo 'usb 1-1.3: USB disconnect, device number 5'; "
+                                     "echo 'hwmon hwmon1: Undervoltage detected!'",
+                       "systemctl": "echo inactive"}.items():
+        (bin_ / name).write_text("#!/bin/sh\n" + body + "\n")
+        (bin_ / name).chmod(0o755)
+    out = _menu(proj, env, "9\n\n0\n")
+    assert "2341:0043 Arduino" in out and "USB disconnect" in out and "Undervoltage detected" in out
+    assert "ĐANG THIẾU ĐIỆN" in out and "inactive" in out
+    assert "PYTHON -c" in out                        # liệt kê cổng serial bằng Python của .venv
+
+
+def test_hardware_submenu(tmp_path):
+    proj, env = _fake_project(tmp_path, "0x0")
+    keys = ("10\n"
+            "1\n\n"            # con quay: chạy ngay (không quay bánh)
+            "2\n2\n\n"        # encoder bánh số 2 -> --wheel 1
+            "2\n7\n\n"        # số bánh sai
+            "3\n\n\n"         # chiều quay: Enter = hủy
+            "5\nc\n\n"        # nhận dạng: c = chạy
+            "0\n"              # về menu chính
+            "0\n")
+    out = _menu(proj, env, keys)
+    assert "PYTHON tools/motor_test.py imu" in out
+    assert "PYTHON tools/motor_test.py count --wheel 1 --turns 10" in out
+    assert "Chỉ gõ 1, 2, 3 hoặc 4." in out
+    assert "Đã hủy." in out and "PYTHON tools/motor_test.py dir" not in out
+    assert "PYTHON tools/motor_test.py ident" in out
