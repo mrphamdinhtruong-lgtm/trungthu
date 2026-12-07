@@ -124,3 +124,13 @@ def test_hardware_submenu(tmp_path):
     assert "Chỉ gõ 1, 2, 3 hoặc 4." in out
     assert "Đã hủy." in out and "PYTHON tools/motor_test.py dir" not in out
     assert "PYTHON tools/motor_test.py ident" in out
+
+
+def test_menu_ignores_stray_keys(tmp_path):
+    """Chụp màn hình bằng Windows+Shift+S lúc chuột ở màn hình Pi -> ô gõ có thêm ^[S: menu vẫn hiểu đúng số."""
+    proj, env = _fake_project(tmp_path, "0x0")
+    out = _menu(proj, env, "\x1bS5\n\n 4 \n\n10\n\x1bs1\n\n0\n\x1bS0\n")
+    assert "PYTHON tools/motor_test.py params" in out
+    assert "TỐT: nguồn ổn định" in out
+    assert "PYTHON tools/motor_test.py imu" in out
+    assert "Chưa có mục" not in out

@@ -16,6 +16,13 @@ fi
 # shellcheck disable=SC1091
 source .venv/bin/activate
 
+lam_sach() {   # bỏ phím lạ lẫn vào ô gõ (vd ^[S khi bấm Windows+Shift+S chụp màn hình lúc chuột ở màn hình Pi) + dấu cách
+  local s="$1"
+  s="${s//$'\e'?/}"
+  s="${s//[[:space:][:cntrl:]]/}"
+  printf '%s' "$s"
+}
+
 co_man_hinh() { [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; }
 
 can_man_hinh() {
@@ -74,6 +81,7 @@ chan_doan_usb() {
 xac_nhan_quay() {    # $1 = lời nhắc an toàn; trả về 0 nếu người dùng gõ c
   echo "!! $1"
   read -r -p "Gõ  c  rồi Enter để chạy (Enter không để hủy): " xn
+  xn=$(lam_sach "$xn")
   if [ "$xn" = "c" ] || [ "$xn" = "C" ]; then return 0; fi
   echo "Đã hủy."
   return 1
@@ -94,11 +102,13 @@ menu_phan_cung() {   # Phần 6 – thử phần cứng (tools/motor_test.py)
     echo "   0) Quay lại menu chính"
     echo "--------------------------------------------------------------"
     read -r -p "   Gõ SỐ rồi nhấn Enter: " pc
+    pc=$(lam_sach "$pc")
     echo
     case "$pc" in
       1) python tools/motor_test.py imu ;;
       2)
         read -r -p "Bánh số mấy? 1=trước-trái 2=trước-phải 3=sau-trái 4=sau-phải: " b
+        b=$(lam_sach "$b")
         case "$b" in
           1|2|3|4) python tools/motor_test.py count --wheel $((b - 1)) --turns 10 ;;
           *) echo "Chỉ gõ 1, 2, 3 hoặc 4." ;;
@@ -138,6 +148,7 @@ while true; do
   echo "   0) Thoát"
   echo "--------------------------------------------------------------"
   read -r -p "   Gõ SỐ rồi nhấn Enter: " chon
+  chon=$(lam_sach "$chon")
   echo
   case "$chon" in
     1)
@@ -157,6 +168,7 @@ while true; do
       echo "Nạp firmware cho Arduino UNO đang cắm USB vào Pi (biên dịch + nạp + kiểm tra, khoảng 1 phút)."
       echo "Tắt robot / các mục khác đang dùng Arduino trước khi nạp."
       read -r -p "Gõ  c  rồi Enter để nạp (Enter không để hủy): " xac_nhan
+      xac_nhan=$(lam_sach "$xac_nhan")
       if [ "$xac_nhan" = "c" ] || [ "$xac_nhan" = "C" ]; then
         python flash_arduino.py && echo && echo "=> Nạp xong. Chọn mục 5 để xem thông tin Arduino."
       else
