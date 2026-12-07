@@ -42,8 +42,25 @@ def connect(port=None) -> SerialLink:
     except PortError as exc:
         raise SystemExit(str(exc))
     if link.info is None:
-        raise SystemExit("Arduino không trả lời – đã nạp firmware chưa? (python flash_arduino.py)")
+        hint = link.no_reply_hint()
+        link.close()
+        raise SystemExit(f"Arduino không trả lời ở cổng {link.port}.\n{hint}{pi_power_note()}")
     return link
+
+
+def pi_power_note() -> str:
+    """Raspberry Pi đang / đã thiếu điện (vcgencmd get_throttled) -> thêm 1 dòng nhắc; máy khác -> chuỗi rỗng."""
+    import subprocess
+    try:
+        out = subprocess.run(["vcgencmd", "get_throttled"], capture_output=True, text=True, timeout=3).stdout
+        val = int(out.strip().split("=")[1], 16)
+    except Exception:
+        return ""
+    if val & 0x1:
+        return "\n  !! Pi ĐANG THIẾU ĐIỆN ngay lúc này -> cổng USB cấp điện yếu cho Arduino. Thay nguồn 5,1 V – 3 A chính hãng."
+    if val & 0x10000:
+        return "\n  !  Pi đã TỪNG thiếu điện từ lúc bật máy (ROBOT MENU mục 4) -> nên thay nguồn 5,1 V – 3 A chính hãng."
+    return ""
 
 
 def hold(link, seconds, fn, rate=25.0):

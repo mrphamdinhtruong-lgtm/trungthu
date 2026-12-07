@@ -196,6 +196,9 @@ class SerialLink:
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._last_rx = 0.0
+        self.rx_bytes = 0                    # tổng số byte nhận được (0 = Arduino im lặng hoàn toàn)
+        self.raw_tail: Deque[str] = deque(maxlen=4)   # vài dòng cuối nhận được (để chẩn đoán)
+        self.reset_tried = False             # đã tự reset Arduino qua DTR lúc mở cổng
 
     # ----------------------------------------------------------------
     def open(self, wait_info_s: float = 4.0) -> "SerialLink":
@@ -218,15 +221,50 @@ class SerialLink:
         self._stop.clear()
         self._thread = threading.Thread(target=self._reader, name="serial-rx", daemon=True)
         self._thread.start()
-        t0 = time.monotonic()
-        while self.info is None and time.monotonic() - t0 < wait_info_s:
-            self._write("?\n")
-            time.sleep(0.3)
+        self._ask_info(wait_info_s)
+        if self.info is None and self._reset_board():
+            self._ask_info(wait_info_s)
         if self.info is None:
             log.warning("Arduino không trả lời lệnh '?' – firmware đã nạp chưa? (python flash_arduino.py)")
         else:
             log.info("Firmware: %s", self.info)
         return self
+
+    def _ask_info(self, wait_s: float) -> None:
+        t0 = time.monotonic()
+        while self.info is None and time.monotonic() - t0 < wait_s:
+            self._write("?\n")
+            time.sleep(0.3)
+
+    def _reset_board(self) -> bool:
+        """Chưa trả lời -> tự RESET Arduino 1 lần qua chân DTR (như bộ nạp) rồi chờ khởi động lại."""
+        log.info("Arduino chưa trả lời -> khởi động lại Arduino (chân DTR), thử thêm 1 lần ...")
+        try:
+            self.ser.dtr = False
+            time.sleep(0.1)
+            self.ser.dtr = True
+        except Exception:
+            return False
+        self.reset_tried = True
+        time.sleep(2.0)
+        return True
+
+    def no_reply_hint(self) -> str:
+        """Giải thích bằng lời vì sao Arduino không trả lời, dựa vào những gì đã nhận được."""
+        if self.rx_bytes == 0:
+            again = ", kể cả sau khi tự reset" if self.reset_tried else ""
+            return (f"Arduino IM LẶNG HOÀN TOÀN (không gửi byte nào{again}) -> chương trình trên "
+                    "Arduino không chạy được. Thường do:\n"
+                    "  1) Dây VỪA ĐẤU THÊM bị sai / chập làm sụt nguồn 5 V (vd MPU-6050 đấu ngược VCC-GND).\n"
+                    "     Thử: rút USB, tháo dây VCC của module mới, cắm USB lại, chạy lại. Chạy được -> dây module sai.\n"
+                    "  2) Arduino chưa có firmware robot -> ROBOT MENU mục 8 (nạp firmware).\n"
+                    "  3) Cáp USB lỏng / cáp chỉ sạc, hoặc Pi đang thiếu điện -> ROBOT MENU mục 9 (chẩn đoán).")
+        if not self.raw_tail:
+            return (f"Arduino có gửi {self.rx_bytes} byte nhưng không thành dòng chữ đọc được -> sai tốc độ baud "
+                    "hoặc chương trình khác trên Arduino. Nạp lại firmware: ROBOT MENU mục 8.")
+        tail = " | ".join(self.raw_tail)
+        return (f"Arduino có gửi dữ liệu nhưng không phải firmware robot (dòng cuối: {tail}). "
+                "Nạp lại firmware: ROBOT MENU mục 8.")
 
     def close(self) -> None:
         try:
@@ -294,11 +332,14 @@ class SerialLink:
                 continue
             if not chunk:
                 continue
+            self.rx_bytes += len(chunk)
             buf += chunk
             while b"\n" in buf:
                 raw, buf = buf.split(b"\n", 1)
                 line = raw.decode("ascii", errors="ignore").strip()
                 if line:
+                    if line.isprintable():
+                        self.raw_tail.append(line[:60])
                     self._handle(line)
             if len(buf) > 1024:
                 buf = b""
