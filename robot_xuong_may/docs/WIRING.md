@@ -2,7 +2,9 @@
 
 > Mọi chân dưới đây khớp với `firmware/robot_firmware/robot_firmware.ino` và `robot/config.py`.
 > Nếu đổi chân phải sửa cả hai file rồi chạy lại `python flash_arduino.py`.
-> Sơ đồ hình: `img/so_do_chan_arduino.png`, `img/so_do_mpu6050.png`, `img/so_do_nguon.png` · Bảng tích từng dây: `BANG_DAU_DAY_ARDUINO.xlsx` ·
+> Sơ đồ hình: `img/so_do_chan_arduino.png`, `img/so_do_nguon.png` (`img/so_do_mpu6050.png` chỉ cho MPU-6050 trần, mục 2b) ·
+> Bảng tích từng dây: `BANG_DAU_DAY_ARDUINO.xlsx` ·
+> **La bàn đang lắp: LE COMPASS V2 = module UART (GND, +5V, TX, RX), KHÔNG phải I2C – xem mục 2a.**
 > Các bước nạp: `NAP_ARDUINO.md`.
 
 ![Sơ đồ chân Arduino](img/so_do_chan_arduino.png)
@@ -20,7 +22,7 @@
    │                        └── MẠCH HẠ ÁP 5 V ≥ 3 A (XL4015 5A / UBEC 5V-5A) ── Raspberry Pi 4 (USB-C hoặc chân 5V+GND)
    │                                                                              │
    │                                                                              └── USB ── Arduino UNO (nguồn + dữ liệu)
-   │                                                                                          └── 5V ── MPU-6050, 4 encoder
+   │                                                                                          └── 5V ── 4 encoder (+ la bàn khi đo)
 
  GND: nối CHUNG pin – L298N #1 – L298N #2 – Arduino – Raspberry Pi (rất quan trọng)
 ```
@@ -30,8 +32,8 @@
 | Nguồn Pi 4 | Mạch hạ áp riêng 5.1 V ≥ 3 A (Pi 4 + camera + Arduino ~ 1.5–2.5 A). **Không** lấy 5 V từ L298N. Biểu tượng "tia sét" trên màn hình = thiếu áp. |
 | Dây động cơ | ≥ 0.5 mm² (AWG 20). Dòng khởi động JGB37-520 ~1–1.5 A/động cơ. |
 | Tụ lọc | 470–1000 µF / 25 V tại đầu vào mỗi L298N; 100 nF song song mỗi động cơ (chống nhiễu encoder). |
-| Dừng khẩn | Nấm đỏ NC **cắt nguồn động cơ** bằng phần cứng. A4 đã dùng cho MPU-6050 nên không báo nút về Arduino (`ESTOP_INPUT_ENABLE = False`). |
-| Pin LiPo | **Bắt buộc** gắn còi báo áp thấp từng cell (A5 đã dùng cho MPU-6050 nên Arduino không đo áp pin); không xả dưới 3.3 V/cell. |
+| Dừng khẩn | Nấm đỏ NC **cắt nguồn động cơ** bằng phần cứng. A4 dành cho cảm biến hướng nên không báo nút về Arduino (`ESTOP_INPUT_ENABLE = False`). |
+| Pin LiPo | **Bắt buộc** gắn còi báo áp thấp từng cell (Arduino không đo áp pin, `BATTERY_SENSE_ENABLE = False`); không xả dưới 3.3 V/cell. |
 
 ## 2. Arduino UNO R3
 
@@ -54,17 +56,44 @@
 | **D10** (PWM) | L298N #2 **ENB** | PWM bánh RR | **tháo jumper ENB** |
 | **A0** | L298N #2 IN3 | Chiều RR | |
 | **A1** | L298N #2 IN4 | Chiều RR | |
-| **A4** (SDA) | MPU-6050 – **SDA** | I2C dữ liệu con quay | `IMU_ENABLE = True` |
-| **A5** (SCL) | MPU-6050 – **SCL** | I2C xung nhịp con quay | không đảo SDA/SCL |
-| 5V | VCC 4 encoder + VCC MPU-6050 | Nguồn 5 V | module MPU có ổn áp 3.3 V sẵn |
-| GND | GND encoder, GND 2 L298N, GND MPU-6050 | Mass chung | |
+| **A4** | LE COMPASS V2 – **TX qua 1 kΩ** (chỉ khi đo bằng bản chẩn đoán, mục 2a) | Firmware robot hiện tại (`IMU_ENABLE = True`) dùng A4 làm **I2C SDA** | KHÔNG nối khi chạy firmware robot |
+| **A5** | **không nối** (LE COMPASS V2) | Firmware robot dùng làm I2C SCL | MPU-6050 trần: SCL (mục 2b) |
+| 5V | VCC 4 encoder (+ la bàn khi đo) | Nguồn 5 V | |
+| GND | GND encoder, GND 2 L298N, GND la bàn | Mass chung | |
 
-> Arduino UNO chỉ có 18 chân I/O khả dụng (trừ D0/D1). 4 động cơ × 3 chân + 4 encoder + 2 chân I2C (MPU-6050) = **18 chân – dùng hết**.
+> Arduino UNO chỉ có 18 chân I/O khả dụng (trừ D0/D1). 4 động cơ × 3 chân + 4 encoder + 2 chân A4/A5 (cảm biến hướng) = **18 chân – dùng hết**.
 > Vì vậy mỗi encoder chỉ nối **kênh A**; chiều quay được suy ra từ lệnh (firmware chỉ đổi chiều đếm khi bánh gần dừng nên không bị đếm sai lúc đảo chiều). Kênh B (C2) để trống.
 
 **Khuyến nghị:** điện trở 10 kΩ kéo xuống GND tại mỗi chân ENA/ENB để động cơ chắc chắn tắt trong lúc Arduino khởi động / nạp chương trình.
 
-### 2a. Con quay MPU-6050 ("la bàn" của robot) – nối ARDUINO
+### 2a. La bàn LE COMPASS V2 (cảm biến hướng ĐANG LẮP) – module UART, CHƯA hỗ trợ trong firmware
+
+Module **LE COMPASS V2** (bên trong MPU6050 + STM32) có 4 chân **GND, +5V, TX, RX** – đây là cổng **UART**, **KHÔNG phải I2C**:
+**không** nối TX/RX vào A4/A5 như SDA/SCL. Chưa có tài liệu nhà sản xuất (baud, khung dữ liệu, cách mã hóa góc), nên firmware
+robot **chưa đọc được** la bàn này: robot vẫn chạy nhưng **không giữ hướng** (có cảnh báo, không tạo góc giả).
+`robot/config.py`: `HEADING_SENSOR = "le_compass_v2"`.
+
+**Đấu dây ĐỂ ĐO TÍN HIỆU** (bản chẩn đoán `firmware/le_compass_sniffer`, ROBOT MENU 10 → 1) – rút USB Arduino trước khi đấu:
+
+| Chân LE COMPASS V2 | Nối tới Arduino UNO | Ghi chú |
+|---|---|---|
+| GND | **GND** | mass chung – bắt buộc |
+| +5V | **5V** | cùng nguồn 5 V của Arduino → mức TX không vượt 5 V của chân A4 |
+| TX | **điện trở 1 kΩ → A4** | chỉ nối **sau khi** đã nạp bản chẩn đoán (firmware robot hiện tại, `IMU_ENABLE = True`, dùng A4 làm I2C); 1 kΩ hạn dòng ≤ 5 mA nếu lỡ cắm khi A4 đang là I2C |
+| RX | **KHÔNG NỐI** | chưa xác minh mức điện áp chân này (cần tài liệu / máy hiện sóng) |
+
+* **KHÔNG** nối dây la bàn nào vào Raspberry Pi (GPIO Pi chỉ chịu 3,3 V; nguồn 5 V của la bàn không chứng minh TX là 3,3 V),
+  **không** dùng D0/D1 (đang là USB tới Pi), **không** nối vào A5.
+* Đo: ROBOT MENU 10 → 1 → gõ `c` (nạp bản chẩn đoán → đấu dây → Enter). Báo cáo baud / kiểu khung / bảng hex lưu ở
+  `logs/le_compass_<ngày_giờ>.txt`. Bản chẩn đoán đo được 1200 … 115200 baud (mô phỏng ATmega328P); nhanh hơn → báo "QUÁ NHANH".
+* Xong việc: rút USB, **rút dây TX khỏi A4**, cắm lại, ROBOT MENU **8** nạp lại firmware robot.
+* Đọc la bàn khi robot chạy (sau khi có giao thức): chân A4 + bộ thu không chặn chỉ đáp ứng ≤ 19200 baud (mô phỏng);
+  SoftwareSerial **không dùng được** (trùng ngắt encoder A2/A3, chặn ngắt). Tốc độ cao hơn → phương án phần cứng
+  (module I2C–UART SC16IS750 trên A4/A5, Arduino Mega 2560 có Serial1, hoặc vi điều khiển phụ đọc la bàn).
+
+### 2b. (Phương án khác) Con quay MPU-6050 TRẦN nối I2C – KHÔNG áp dụng cho LE COMPASS V2
+
+Chỉ dùng mục này nếu thay bằng module MPU-6050 trần (HW-123 / GY-521, có chân SDA/SCL) và đặt `HEADING_SENSOR = "mpu6050_i2c"`.
 
 ![Sơ đồ đấu MPU-6050](img/so_do_mpu6050.png)
 
@@ -146,7 +175,7 @@ Kiểm tra: `python tools/motor_test.py pattern` – lệnh "SANG TRÁI" phải 
 | 12 | GPIO18 | Còi 5 V qua transistor NPN | tùy chọn |
 | 2 / 4 | 5V | LCD 16x2 I2C (VCC) | LCD PCF8574 thường cần 5 V |
 
-> Con quay MPU-6050 nối **Arduino** (mục 2a), KHÔNG nối Pi. Chỉ khi thay bằng la bàn từ GY-271 (QMC5883L/HMC5883L)
+> La bàn LE COMPASS V2 / MPU-6050 nối **Arduino** (mục 2a / 2b), KHÔNG nối Pi. Chỉ khi thay bằng la bàn từ GY-271 (QMC5883L/HMC5883L)
 > mới nối vào I2C của Pi (3.3V chân 1, SDA chân 3, SCL chân 5, GND chân 6) và đặt `COMPASS_ENABLE = True`, `IMU_ENABLE = False`.
 > Kiểm tra LCD: `i2cdetect -y 1` phải thấy `27` (hoặc `3f`).
 

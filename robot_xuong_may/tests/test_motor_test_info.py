@@ -1,5 +1,7 @@
 # -*- coding: utf-8 -*-
-"""ROBOT MENU mục 5 (= tools/motor_test.py params): in firmware, mã cấu hình, MPU-6050 – không quay bánh."""
+"""ROBOT MENU mục 5 (= tools/motor_test.py params): in firmware, mã cấu hình, cảm biến hướng – không quay bánh.
+Cấu hình giao cho người dùng: HEADING_SENSOR = "le_compass_v2" (module UART, chưa hỗ trợ) – không hướng dẫn
+đấu kiểu I2C SDA/SCL cho module này."""
 import os
 import sys
 
@@ -13,10 +15,11 @@ pytestmark = pytest.mark.skipif(os.name == "nt", reason="Arduino giả dùng c�
 
 
 @pytest.mark.parametrize("imu,good_hash,expect", [
-    (True, True, ["KHỚP", "CÓ (WHO_AM_I = 0x68)", "Arduino SẴN SÀNG"]),
-    (False, False, ["KHÁC – nạp lại", "KHÔNG THẤY", "Cần xử lý"]),
+    (True, True, ["KHỚP", "LE COMPASS V2", "CHƯA hỗ trợ", "KHÔNG nối TX/RX", "WHO_AM_I = 0x68", "Arduino SẴN SÀNG"]),
+    (False, False, ["KHÁC – nạp lại", "LE COMPASS V2", "Cần xử lý"]),
 ])
 def test_params_describes_arduino(imu, good_hash, expect):
+    assert cfg.HEADING_SENSOR == "le_compass_v2"
     from robot.fake_arduino import FakeArduino
     fa = FakeArduino(cfg, fwconfig.config_hash(cfg) if good_hash else "deadbeef", imu=imu).start()
     try:
@@ -26,5 +29,6 @@ def test_params_describes_arduino(imu, good_hash, expect):
     assert r.returncode == 0, r.stderr[-500:]
     for text in expect:
         assert text in r.stdout, r.stdout
+    assert "SDA->A4" not in r.stdout                                   # LE COMPASS V2 không phải I2C
     assert "gie" in r.stdout and "mode" in r.stdout
     assert not any(line.startswith("W,") for line in fa.rx_lines)       # không gửi lệnh quay bánh

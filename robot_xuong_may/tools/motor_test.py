@@ -11,7 +11,8 @@ CÔNG CỤ THỬ ĐỘNG CƠ / CON QUAY / NHẬN DẠNG / CHỈNH SAC-DOB
   python tools/motor_test.py step --modes 0 1 2  # đáp ứng bậc thang PI / SAC / SAC+DOB -> CSV + đồ thị
   python tools/motor_test.py tune gie 8          # chỉnh tham số khi đang chạy (mất khi reset Arduino)
   python tools/motor_test.py params              # xem tham số hiện tại trên Arduino
-  python tools/motor_test.py imu                 # thử con quay MPU-6050: xoay robot TRÁI 90° bằng tay
+  python tools/motor_test.py imu                 # thử con quay MPU-6050 TRẦN nối I2C: xoay robot TRÁI 90° bằng tay
+                                                 # (la bàn LE COMPASS V2 là UART -> dùng tools/le_compass_probe.py)
 
 AN TOÀN: kê robot lên (bánh không chạm sàn) cho dir/ident/step, trừ khi dùng --on-floor.
 """
@@ -36,7 +37,17 @@ WHEELS = ("FL", "FR", "RL", "RR")
 OUT_DIR = PROJECT_DIR / cfg.LOG_DIR
 
 
-def connect(port=None) -> SerialLink:
+SNIFFER_NAME = "LE_SNIFFER"                     # bản chẩn đoán la bàn (firmware/le_compass_sniffer)
+SNIFFER_NOTE = ("Arduino đang chạy BẢN CHẨN ĐOÁN la bàn LE COMPASS V2 (không phải firmware robot):\n"
+                "  robot KHÔNG điều khiển được động cơ. Nạp lại firmware robot: ROBOT MENU mục 8\n"
+                "  (trước đó RÚT dây TX la bàn khỏi A4 nếu IMU_ENABLE = True).")
+
+
+def heading_sensor() -> str:
+    return getattr(cfg, "HEADING_SENSOR", "mpu6050_i2c")
+
+
+def connect(port=None, allow_sniffer: bool = False) -> SerialLink:
     try:
         link = SerialLink(port or cfg.SERIAL_PORT, cfg.SERIAL_BAUD).open()
     except PortError as exc:
@@ -45,6 +56,9 @@ def connect(port=None) -> SerialLink:
         hint = link.no_reply_hint()
         link.close()
         raise SystemExit(f"Arduino không trả lời ở cổng {link.port}.\n{hint}{pi_power_note()}")
+    if link.info.get("name") == SNIFFER_NAME and not allow_sniffer:
+        link.close()
+        raise SystemExit(SNIFFER_NOTE)
     return link
 
 
@@ -300,23 +314,40 @@ def cmd_tune(link, args):
 
 
 def describe_arduino(link) -> bool:
-    """In thông tin Arduino (firmware, mã cấu hình, MPU-6050). Trả về True nếu mọi thứ khớp."""
+    """In thông tin Arduino (firmware, mã cấu hình, cảm biến hướng). Trả về True nếu mọi thứ khớp."""
     info = link.info or {}
+    print(f"  Cổng         : {link.port}")
+    print(f"  Firmware     : {info.get('name', '?')} phiên bản {info.get('version', '?')}")
+    if info.get("name") == SNIFFER_NAME:
+        print("  " + SNIFFER_NOTE.replace("\n", "\n  "))
+        print("  => Arduino CHƯA chạy firmware robot.")
+        return False
     expected = fwconfig.config_hash(cfg)
     hash_ok = info.get("hash") == expected
     who = info.get("imu", 0)
-    print(f"  Cổng         : {link.port}")
-    print(f"  Firmware     : {info.get('name', '?')} phiên bản {info.get('version', '?')}")
     print(f"  Mã cấu hình  : Arduino {info.get('hash', '?')} / robot/config.py {expected}  -> "
           + ("KHỚP" if hash_ok else "KHÁC – nạp lại: python flash_arduino.py"))
-    if not cfg.IMU_ENABLE:
-        print("  MPU-6050     : không dùng (IMU_ENABLE = False)")
-        imu_ok = True
+    sensor = heading_sensor()
+    imu_ok = True
+    if sensor == "mpu6050_i2c":
+        if not cfg.IMU_ENABLE:
+            print("  MPU6050 I2C  : không dùng (IMU_ENABLE = False)")
+        else:
+            imu_ok = who != 0                 # firmware gửi WHO_AM_I của chip; 0 = không thấy
+            print("  MPU6050 I2C  : " + ((f"CÓ (WHO_AM_I = 0x{who:02X})"
+                                          + ("" if who == 0x68 else " – chip tương thích/nhái, vẫn dùng được"))
+                                         if imu_ok else "KHÔNG THẤY – kiểm tra dây VCC 5V, GND, SDA->A4, SCL->A5"))
+    elif sensor == "le_compass_v2":
+        print("  Cảm biến hướng: LE COMPASS V2 (UART: GND, +5V, TX, RX – KHÔNG phải I2C)")
+        print("                 CHƯA hỗ trợ trong firmware (chưa có giao thức) -> robot chạy KHÔNG giữ hướng.")
+        print("                 Đo baud + khung dữ liệu: ROBOT MENU 10 -> 1 (bánh không quay).")
+        if cfg.IMU_ENABLE:
+            print("  !! Firmware này BẬT I2C trên A4/A5 (IMU_ENABLE = True, kiểu MPU6050 I2C):")
+            print("     KHÔNG nối TX/RX của la bàn vào A4/A5 khi chạy firmware này.")
+            if who:
+                print(f"     (Arduino đang thấy 1 chip I2C trả lời WHO_AM_I = 0x{who:02X} ở A4/A5)")
     else:
-        imu_ok = who != 0                     # firmware gửi WHO_AM_I của chip; 0 = không thấy
-        print("  MPU-6050     : " + ((f"CÓ (WHO_AM_I = 0x{who:02X})"
-                                     + ("" if who == 0x68 else " – chip tương thích/nhái, vẫn dùng được")) if imu_ok
-                                    else "KHÔNG THẤY – kiểm tra dây VCC 5V, GND, SDA->A4, SCL->A5"))
+        print("  Cảm biến hướng: không dùng (HEADING_SENSOR = \"none\") -> không giữ hướng")
     ok = hash_ok and imu_ok
     print("  => " + ("Arduino SẴN SÀNG." if ok else "Cần xử lý mục báo ở trên."))
     return ok
@@ -324,18 +355,29 @@ def describe_arduino(link) -> bool:
 
 def cmd_params(link, args):
     describe_arduino(link)
+    if (link.info or {}).get("name") == SNIFFER_NAME:
+        return                                   # bản chẩn đoán không có tham số điều khiển
     print("  Tham số điều khiển trên Arduino:")
     p = link.query_params()
     for k, v in p.items():
         print(f"  {k:6s} = {v:g}")
 
 
+LE_COMPASS_IMU_NOTE = ("Lệnh 'imu' chỉ dành cho MPU-6050 TRẦN nối I2C (SDA->A4, SCL->A5).\n"
+                       "Cấu hình đang chọn la bàn LE COMPASS V2 (HEADING_SENSOR = \"le_compass_v2\"): đây là module UART\n"
+                       "(GND, +5V, TX, RX) – KHÔNG nối TX/RX vào A4/A5 như SDA/SCL.\n"
+                       "Đo tín hiệu la bàn: ROBOT MENU 10 -> 1 (python tools/le_compass_probe.py).")
+
+
 def cmd_imu(link, args):
-    """Thử con quay MPU-6050 nối Arduino (A4/A5): kiểm tra dây + chiều dấu IMU_YAW_SIGN."""
+    """Thử con quay MPU-6050 TRẦN nối Arduino I2C (A4/A5): kiểm tra dây + chiều dấu IMU_YAW_SIGN."""
     who = (link.info or {}).get("imu", 0)
     if not cfg.IMU_ENABLE:
-        raise SystemExit("IMU_ENABLE = False trong robot/config.py -> bật lên rồi nạp lại Arduino")
+        raise SystemExit("IMU_ENABLE = False trong robot/config.py -> lệnh này chỉ dùng cho MPU-6050 I2C"
+                         + ("\n" + LE_COMPASS_IMU_NOTE if heading_sensor() == "le_compass_v2" else ""))
     if not who:
+        if heading_sensor() == "le_compass_v2":
+            raise SystemExit("Arduino KHÔNG thấy MPU-6050 I2C ở A4/A5.\n" + LE_COMPASS_IMU_NOTE)
         raise SystemExit("Arduino KHÔNG thấy MPU-6050. Kiểm tra: VCC->5V, GND->GND, SDA->A4, SCL->A5 "
                          "(không đảo SDA/SCL), rồi nhấn RESET trên Arduino / chạy lại lệnh này.")
     print(f"Thấy MPU-6050: WHO_AM_I = 0x{who:02X}"
@@ -388,7 +430,7 @@ def main():
     p = sub.add_parser("imu"); p.add_argument("--seconds", type=float, default=15.0)
     args = ap.parse_args()
 
-    link = connect(args.port)
+    link = connect(args.port, allow_sniffer=(args.cmd == "params"))
     try:
         {"dir": cmd_dir, "count": cmd_count, "pattern": cmd_pattern, "ident": cmd_ident,
          "step": cmd_step, "tune": cmd_tune, "params": cmd_params, "imu": cmd_imu}[args.cmd](link, args)

@@ -71,6 +71,7 @@ def test_menu_flash_asks_before_flashing(tmp_path):
     out = _menu(proj, env, "8\n\n\n8\nc\n\n0\n")              # lần 1: Enter = hủy; lần 2: c = nạp
     assert "Đã hủy." in out
     assert out.count("PYTHON flash_arduino.py") == 1
+    assert "RÚT ra trước" in out                                  # nhắc rút dây TX la bàn khỏi A4
 
 
 def test_menu_without_install_says_so(tmp_path):
@@ -111,7 +112,7 @@ def test_menu_usb_diagnosis(tmp_path):
 def test_hardware_submenu(tmp_path):
     proj, env = _fake_project(tmp_path, "0x0")
     keys = ("10\n"
-            "1\n\n"            # con quay: chạy ngay (không quay bánh)
+            "1\nd\n\n"         # la bàn LE COMPASS V2: d = chỉ đo (không quay bánh)
             "2\n2\n\n"        # encoder bánh số 2 -> --wheel 1
             "2\n7\n\n"        # số bánh sai
             "3\n\n\n"         # chiều quay: Enter = hủy
@@ -119,7 +120,8 @@ def test_hardware_submenu(tmp_path):
             "0\n"              # về menu chính
             "0\n")
     out = _menu(proj, env, keys)
-    assert "PYTHON tools/motor_test.py imu" in out
+    assert "PYTHON tools/le_compass_probe.py" in out and "PYTHON flash_arduino.py --sniffer" not in out
+    assert "PYTHON tools/motor_test.py imu" not in out             # LE COMPASS V2 không phải MPU-6050 I2C
     assert "PYTHON tools/motor_test.py count --wheel 1 --turns 10" in out
     assert "Chỉ gõ 1, 2, 3 hoặc 4." in out
     assert "Đã hủy." in out and "PYTHON tools/motor_test.py dir" not in out
@@ -129,8 +131,26 @@ def test_hardware_submenu(tmp_path):
 def test_menu_ignores_stray_keys(tmp_path):
     """Chụp màn hình bằng Windows+Shift+S lúc chuột ở màn hình Pi -> ô gõ có thêm ^[S: menu vẫn hiểu đúng số."""
     proj, env = _fake_project(tmp_path, "0x0")
-    out = _menu(proj, env, "\x1bS5\n\n 4 \n\n10\n\x1bs1\n\n0\n\x1bS0\n")
+    out = _menu(proj, env, "\x1bS5\n\n 4 \n\n10\n\x1bs1\n\x1bSd\n\n0\n\x1bS0\n")
     assert "PYTHON tools/motor_test.py params" in out
     assert "TỐT: nguồn ổn định" in out
-    assert "PYTHON tools/motor_test.py imu" in out
+    assert "PYTHON tools/le_compass_probe.py" in out
     assert "Chưa có mục" not in out
+
+
+def test_le_compass_menu_flow(tmp_path):
+    """Mục 10 -> 1: hiện cách đấu 3 dây (RX KHÔNG nối, không nối Pi), hỏi trước khi nạp bản chẩn đoán,
+    chỉ đo sau khi người dùng xác nhận đã đấu dây, cuối cùng nhắc rút TX khỏi A4 + nạp lại firmware robot."""
+    proj, env = _fake_project(tmp_path, "0x0")
+    keys = ("10\n"
+            "1\n\n\n"          # Enter = hủy -> không nạp, không đo
+            "1\nc\nh\n\n"      # c = nạp bản chẩn đoán; h = hủy trước khi đo
+            "1\nc\n\n\n"       # c = nạp; Enter = đã đấu dây -> đo
+            "0\n0\n")
+    out = _menu(proj, env, keys)
+    for text in ("La bàn RX  -> KHÔNG NỐI", "điện trở 1 kΩ -> Arduino A4", "KHÔNG nối dây la bàn nào vào Raspberry Pi",
+                 "chỉ nối TX vào A4 SAU KHI đã nạp bản chẩn đoán"):
+        assert text in out
+    assert out.count("PYTHON flash_arduino.py --sniffer") == 2
+    assert out.count("PYTHON tools/le_compass_probe.py") == 1
+    assert out.count("RÚT dây TX la bàn khỏi A4") == 2 and "mục 8" in out

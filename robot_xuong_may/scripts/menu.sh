@@ -87,13 +87,52 @@ xac_nhan_quay() {    # $1 = lời nhắc an toàn; trả về 0 nếu người d
   return 1
 }
 
+nhac_rut_la_ban() {
+  echo "!! Xong việc với la bàn: RÚT cáp USB Arduino, RÚT dây TX la bàn khỏi A4,"
+  echo "   rồi cắm lại USB và chọn mục 8 ở menu chính để nạp lại FIRMWARE ROBOT."
+}
+
+do_la_ban() {   # LE COMPASS V2 = module UART (GND, +5V, TX, RX) – đo baud + khung dữ liệu, KHÔNG đoán giao thức
+  echo "ĐO TÍN HIỆU LA BÀN LE COMPASS V2 (chưa có tài liệu giao thức) – bánh KHÔNG quay."
+  echo "Arduino sẽ chạy BẢN CHẨN ĐOÁN: mọi chân L298N = LOW, chỉ đọc chân A4, không gửi gì tới la bàn."
+  echo
+  echo "Đấu dây – RÚT cáp USB Arduino trước khi đấu, CHỈ 3 dây:"
+  echo "   La bàn GND -> Arduino GND"
+  echo "   La bàn +5V -> Arduino 5V"
+  echo "   La bàn TX  -> điện trở 1 kΩ -> Arduino A4"
+  echo "   La bàn RX  -> KHÔNG NỐI (chưa xác minh mức điện áp chân này)"
+  echo "   KHÔNG nối vào A5, D0, D1; KHÔNG nối dây la bàn nào vào Raspberry Pi."
+  echo "!! Firmware robot hiện tại dùng A4/A5 làm I2C -> chỉ nối TX vào A4 SAU KHI đã nạp bản chẩn đoán."
+  echo
+  echo "   c     = nạp BẢN CHẨN ĐOÁN vào Arduino (dây TX chưa nối), rồi hướng dẫn nối dây và đo"
+  echo "   d     = chỉ đo (Arduino đã có bản chẩn đoán, dây đã nối)"
+  echo "   Enter = hủy"
+  read -r -p "Gõ c, d hoặc Enter: " lb
+  lb=$(lam_sach "$lb")
+  case "$lb" in
+    c|C)
+      python flash_arduino.py --sniffer || { echo "Nạp bản chẩn đoán KHÔNG thành công – chưa nối dây la bàn."; return; }
+      echo
+      echo "Nạp xong. Bây giờ: RÚT cáp USB Arduino -> đấu 3 dây như trên -> cắm lại USB."
+      read -r -p "Làm xong thì nhấn Enter để đo (gõ h rồi Enter để hủy): " lb2
+      lb2=$(lam_sach "$lb2")
+      if [ "$lb2" = "h" ] || [ "$lb2" = "H" ]; then echo "Đã hủy."; nhac_rut_la_ban; return; fi
+      python tools/le_compass_probe.py
+      ;;
+    d|D) python tools/le_compass_probe.py ;;
+    *) echo "Đã hủy."; return ;;
+  esac
+  echo
+  nhac_rut_la_ban
+}
+
 menu_phan_cung() {   # Phần 6 – thử phần cứng (tools/motor_test.py)
   while true; do
     clear
     echo "=============================================================="
     echo "   THỬ PHẦN CỨNG (Phần 6) – Arduino cắm USB vào Pi"
     echo "=============================================================="
-    echo "   1) Con quay MPU-6050: xoay TAY sang trái 90° (bánh KHÔNG quay)"
+    echo "   1) La bàn LE COMPASS V2: đo tín hiệu TX ở A4 (bánh KHÔNG quay)"
     echo "   2) Encoder: quay TAY 1 bánh đúng 10 vòng (bánh KHÔNG quay bằng điện)"
     echo "   3) Chiều quay từng bánh            – BÁNH QUAY, phải KÊ ROBOT LÊN"
     echo "   4) Thử con lăn mecanum trên sàn    – robot CHẠY chậm, trống 1 m"
@@ -105,7 +144,7 @@ menu_phan_cung() {   # Phần 6 – thử phần cứng (tools/motor_test.py)
     pc=$(lam_sach "$pc")
     echo
     case "$pc" in
-      1) python tools/motor_test.py imu ;;
+      1) do_la_ban ;;
       2)
         read -r -p "Bánh số mấy? 1=trước-trái 2=trước-phải 3=sau-trái 4=sau-phải: " b
         b=$(lam_sach "$b")
@@ -144,7 +183,7 @@ while true; do
   echo "   7) Chạy thử giao diện robot ở chế độ MÔ PHỎNG (không cần phần cứng)"
   echo "   8) NẠP FIRMWARE cho Arduino (Arduino mới / sau khi đổi cấu hình)"
   echo "   9) Chẩn đoán USB / Arduino (khi mục 5 hoặc 8 báo lỗi) – chụp màn hình gửi người viết code"
-  echo "  10) THỬ PHẦN CỨNG – Phần 6: con quay, encoder, chiều quay bánh, SAC-DOB"
+  echo "  10) THỬ PHẦN CỨNG – Phần 6: la bàn, encoder, chiều quay bánh, SAC-DOB"
   echo "   0) Thoát"
   echo "--------------------------------------------------------------"
   read -r -p "   Gõ SỐ rồi nhấn Enter: " chon
@@ -167,6 +206,7 @@ while true; do
     8)
       echo "Nạp firmware cho Arduino UNO đang cắm USB vào Pi (biên dịch + nạp + kiểm tra, khoảng 1 phút)."
       echo "Tắt robot / các mục khác đang dùng Arduino trước khi nạp."
+      echo "!! Dây TX la bàn LE COMPASS V2 đang cắm vào A4? RÚT ra trước (firmware robot dùng A4/A5 làm I2C)."
       read -r -p "Gõ  c  rồi Enter để nạp (Enter không để hủy): " xac_nhan
       xac_nhan=$(lam_sach "$xac_nhan")
       if [ "$xac_nhan" = "c" ] || [ "$xac_nhan" = "C" ]; then

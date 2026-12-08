@@ -42,7 +42,7 @@ Ký hiệu cột "Sửa?": ✏️ thường sửa · 🔧 sửa khi cần · �
 
 | File | Làm gì | Sửa? |
 |---|---|---|
-| `robot_firmware.ino` | Chương trình chính của Arduino: đọc encoder bằng ngắt, chạy 4 bộ điều khiển SAC-DOB mỗi 20 ms, **đọc con quay MPU-6050 (I2C A4/A5) → góc quay**, nhận lệnh `W/S/E/G…` từ Pi, gửi telemetry `T,…` (kèm góc), tự dừng khi mất lệnh 0.5 s, watchdog | 🔧 hiếm |
+| `robot_firmware.ino` | Chương trình chính của Arduino: đọc encoder bằng ngắt, chạy 4 bộ điều khiển SAC-DOB mỗi 20 ms, **đọc con quay MPU-6050 trần (I2C A4/A5) → góc quay** (la bàn LE COMPASS V2 = UART: chưa hỗ trợ), nhận lệnh `W/S/E/G…` từ Pi, gửi telemetry `T,…` (kèm góc), tự dừng khi mất lệnh 0.5 s, watchdog | 🔧 hiếm |
 | `sac_dob.h` | Thuật toán điều khiển tốc độ SAC + DOB (giống khối PID trong PLC nhưng thích nghi) | 🚫 (trừ khi nghiên cứu thuật toán) |
 | `config_gen.h` | Thông số cho Arduino – **TỰ SINH** từ `robot/config.py` khi chạy `flash_arduino.py` | 🚫 không sửa tay |
 
@@ -76,7 +76,8 @@ hoặc sửa file `.ino`.
 | File | Dùng khi |
 |---|---|
 | `flash_arduino.py` | nạp Arduino (chạy ở máy đang cắm Arduino – Pi hoặc laptop) |
-| `tools/motor_test.py` | thử chiều quay bánh, **thử con quay MPU-6050 (`imu`)**, nhận dạng động cơ, đo đáp ứng SAC-DOB (kê robot lên) |
+| `tools/motor_test.py` | thử chiều quay bánh, thử con quay MPU-6050 trần I2C (`imu`), nhận dạng động cơ, đo đáp ứng SAC-DOB (kê robot lên) |
+| `tools/le_compass_probe.py` + `firmware/le_compass_sniffer/` | **đo tín hiệu TX của la bàn LE COMPASS V2** (module UART, chưa có tài liệu): baud, kiểu khung, bảng hex – ROBOT MENU 10 → 1; không tính góc, không quay bánh |
 | `tools/compass_calibrate.py` | *(dự phòng)* thử / hiệu chuẩn la bàn từ GY-271 nối Pi – không cần khi dùng MPU-6050 |
 | `training/capture_images.py` | chụp ảnh bằng camera robot (đưa nhóm train dùng) |
 | `scripts/install_pi.sh` | cài đặt Pi lần đầu |

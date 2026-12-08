@@ -52,7 +52,10 @@ SPEED_LPF_ALPHA = 0.5               # Hệ số lọc thông thấp tốc độ 
 IDLE_SPEED_RPM = 2.0                # Dưới ngưỡng này khi đặt 0 -> coi như đứng yên, ngắt PWM
 DIR_SWITCH_RPM = 4.0                # Encoder 1 kênh: chỉ đổi dấu đếm khi bánh gần dừng
 
-# --- Con quay MPU-6050 (module HW-123 / GY-521) nối Arduino qua I2C: SDA -> A4, SCL -> A5, VCC -> 5V, GND -> GND ---
+# --- Con quay MPU-6050 TRẦN (module HW-123 / GY-521) nối Arduino qua I2C: SDA -> A4, SCL -> A5, VCC -> 5V, GND -> GND ---
+# CHỈ dành cho HEADING_SENSOR = "mpu6050_i2c" (mục [H0]). Module LE COMPASS V2 (chân GND, +5V, TX, RX) là UART,
+# KHÔNG đấu kiểu này. Khi IMU_ENABLE = True firmware chủ động điều khiển A4/A5 làm I2C -> KHÔNG nối TX la bàn vào A4/A5.
+# Chuyển hẳn sang LE COMPASS V2: đặt IMU_ENABLE = False rồi nạp lại Arduino (ROBOT MENU mục 8).
 # MPU-6050 KHÔNG có từ kế: đo góc quay TƯƠNG ĐỐI (0° = hướng robot lúc bật nguồn / mở main.py), không chỉ hướng Bắc.
 # Không bị khung sắt nhà xưởng làm lệch như la bàn từ. Lúc Arduino khởi động phải để robot ĐỨNG YÊN ~1 s (đo độ lệch 0).
 IMU_ENABLE = True                   # False nếu chưa đấu MPU-6050 (robot vẫn chạy, chỉ mất chức năng giữ hướng)
@@ -235,9 +238,20 @@ ROUTE_K_W = 1.2                     # Độ lợi quay theo độ lệch ảnh m
 ROUTE_HANDOFF_DISTANCE_M = 2.5      # Thấy biển trạm gần hơn khoảng này -> chuyển sang tiếp cận bằng YOLO
 
 # =====================================================================
+# [H0] CẢM BIẾN HƯỚNG ĐANG LẮP TRÊN ROBOT (chỉ phía Pi – KHÔNG ảnh hưởng firmware / mã băm cấu hình)
+#   "le_compass_v2" : module LE COMPASS V2 (bên trong MPU6050 + STM32), 4 chân GND, +5V, TX, RX = UART.
+#                     TX/RX KHÔNG phải SDA/SCL. Chưa có tài liệu giao thức -> firmware robot CHƯA đọc được:
+#                     robot vẫn chạy nhưng KHÔNG giữ hướng (chỉ cảnh báo, không tạo góc giả).
+#                     Đo baud + khung dữ liệu: ROBOT MENU 10 -> 1 (python tools/le_compass_probe.py).
+#   "mpu6050_i2c"   : MPU-6050 trần nối Arduino I2C (SDA -> A4, SCL -> A5), cần IMU_ENABLE = True ở mục [B].
+#   "none"          : không có cảm biến hướng.
+# =====================================================================
+HEADING_SENSOR = "le_compass_v2"
+
+# =====================================================================
 # [H] LA BÀN TỪ (GY-271) NỐI I2C CỦA RASPBERRY PI – TÙY CHỌN, MẶC ĐỊNH TẮT
-#     Robot này dùng con quay MPU-6050 nối ARDUINO (IMU_ENABLE ở mục [B]). Chỉ bật mục này nếu
-#     không dùng MPU-6050 mà gắn la bàn từ QMC5883L/HMC5883L vào Pi (SDA=GPIO2, SCL=GPIO3).
+#     KHÔNG liên quan tới LE COMPASS V2. Chỉ bật mục này nếu gắn la bàn từ
+#     QMC5883L/HMC5883L vào I2C của Pi (SDA=GPIO2, SCL=GPIO3).
 # =====================================================================
 COMPASS_ENABLE = False
 COMPASS_TYPE = "auto"               # "auto" = tự nhận theo địa chỉ I2C | "qmc5883l" (0x0D) | "qmc5883p" (0x2C) | "hmc5883l" (0x1E)

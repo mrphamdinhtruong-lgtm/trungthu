@@ -29,7 +29,7 @@ Robot 4 bánh mecanum tự đi đến **TRẠM 1 → TRẠM 2 → TRẠM 3**, d�
 | Động cơ | 4 × **JGB37-520 12 V 110 RPM có encoder Hall** (11 xung/vòng, hộp số ~1:90) – dùng kênh A |
 | Bánh | 4 × **mecanum 97 mm** (bố trí chữ X) |
 | Nguồn | Pin **LiPo 3S** (11.1 V) + mạch hạ áp **5 V ≥ 3 A** riêng cho Pi (cần bổ sung) |
-| Con quay ("la bàn") | **MPU-6050** (module HW-123 / GY-521) nối **I2C của Arduino** (SDA→A4, SCL→A5) – đo góc quay tương đối, giữ hướng, đo hành trình |
+| La bàn | **LE COMPASS V2** (MPU6050 + STM32, chân GND/+5V/TX/RX = **UART**, không phải I2C) – **chưa hỗ trợ** (chưa có tài liệu giao thức): robot chạy không giữ hướng. Đo baud/khung: ROBOT MENU 10 → 1 (`docs/WIRING.md` mục 2a). Firmware vẫn hỗ trợ MPU-6050 trần nối I2C A4/A5 (mục 2b) |
 | HMI | Màn hình HDMI/DSI 5"–7" 800×480 gắn Pi (giao diện tiếng Việt có dấu) + LCD 16×2 I2C (tùy chọn) |
 | Thị giác | **YOLO11n** (Ultralytics) – 1 mô hình chung, lớp `0=tram_1, 1=tram_2, 2=tram_3`, ảnh 416, chạy **`best.onnx` bằng onnxruntime** (không cần torch trên Pi) |
 | Truyền thông | Pi ↔ Arduino: **USB-Serial 115200 8N1, giao thức ASCII** (xem đầu `robot_firmware.ino`) |
@@ -108,7 +108,7 @@ Chạy thử **không cần phần cứng** (laptop/Pi): `python main.py --sim` 
 **ROBOT MENU – không cần gõ lệnh** (người mới dùng Pi): chạy 1 lần `bash scripts/tao_bieu_tuong.sh` → trên màn hình
 nền Pi có biểu tượng **ROBOT MENU**; bấm đúp rồi gõ số: 1 cập nhật code (`git pull`) · 2 thử camera 30 khung ·
 3 xem camera trực tiếp · 4 kiểm tra nguồn điện (giải mã `get_throttled` tiếng Việt) · 5 kiểm tra Arduino (không quay bánh) ·
-6 kiểm thử phần mềm · 7 giao diện mô phỏng · 8 nạp firmware Arduino (Arduino mới / đổi cấu hình) · 9 chẩn đoán USB/Arduino · 10 thử phần cứng (con quay, encoder, chiều quay bánh, nhận dạng, so sánh PI/SAC/SAC+DOB – có hỏi xác nhận an toàn). Terminal mới gõ `robot` = vào thư mục dự án + bật `.venv`.
+6 kiểm thử phần mềm · 7 giao diện mô phỏng · 8 nạp firmware Arduino (Arduino mới / đổi cấu hình) · 9 chẩn đoán USB/Arduino · 10 thử phần cứng (đo tín hiệu la bàn LE COMPASS V2, encoder, chiều quay bánh, nhận dạng, so sánh PI/SAC/SAC+DOB – có hỏi xác nhận an toàn). Terminal mới gõ `robot` = vào thư mục dự án + bật `.venv`.
 
 ## 5. Quy trình chạy thử từng bước (commissioning)
 
@@ -121,7 +121,7 @@ nền Pi có biểu tượng **ROBOT MENU**; bấm đúp rồi gõ số: 1 cập
 | 5. Lắp mecanum | `python tools/motor_test.py pattern` | đi ngang không xoay |
 | 6. Nhận dạng động cơ | `python tools/motor_test.py ident` | ghi `PWM_DEADZONE`, `DOB_KN`, `DOB_TAU_N` vào config, nạp lại |
 | 7. Đáp ứng SAC-DOB | `python tools/motor_test.py step --modes 0 1 2` | đồ thị `logs/step_*.png` – dùng cho báo cáo |
-| 8. Con quay MPU-6050 | `python tools/motor_test.py imu` – xoay robot trái 90° bằng tay | "ĐÚNG: quay trái ≈ 90° -> góc TĂNG" (ngược dấu → `IMU_YAW_SIGN = -1`, nạp lại) |
+| 8. La bàn LE COMPASS V2 | ROBOT MENU 10 → 1 – đo tín hiệu TX ở A4 bằng bản chẩn đoán (bánh không quay) | báo cáo baud / kiểu khung / bảng hex (`logs/le_compass_*.txt`); MPU-6050 trần: `python tools/motor_test.py imu` |
 | 9. YOLO | huấn luyện theo `docs/TRAINING.md`, thử `python training/test_model.py` | nhận đúng trạm, ước lượng khoảng cách đúng ±10 % |
 | 10. Sàn | `python main.py`, chế độ tay (M), lái quanh xưởng | không báo vật cản giả; đặt thùng thì thấy chấm đỏ đúng chỗ |
 | 11. Dạy lộ trình (nếu trạm khuất) | M → T → lái tới trạm → T (mỗi chặng) | "Lộ trình đã dạy: 0→1, 1→2, 2→3, 3→1" |
@@ -174,7 +174,7 @@ nền Pi có biểu tượng **ROBOT MENU**; bấm đúp rồi gõ số: 1 cập
 |---|---|---|
 | Nút dừng khẩn nấm NC cắt nguồn động cơ | **phần cứng** | mất nguồn L298N ngay lập tức |
 | Dừng khẩn phần mềm (phím / nút STOP / lệnh `E,1`) | Arduino | phanh 4 động cơ, chốt, chỉ xóa bằng lệnh `E,0` (A4 đã dùng cho MPU-6050 nên không còn chân báo nút về Arduino) |
-| Mất con quay MPU-6050 | Arduino + Pi | cờ "góc hợp lệ" = 0, Pi báo cảnh báo, robot vẫn chạy (không giữ hướng); Arduino tự thử kết nối lại mỗi 2 s |
+| Mất con quay MPU-6050 / LE COMPASS V2 chưa đọc được | Arduino + Pi | cờ "góc hợp lệ" = 0 (hoặc `HEADING_SENSOR = "le_compass_v2"`): Pi báo cảnh báo, KHÔNG tạo góc giả, robot vẫn chạy (không giữ hướng); Arduino tự thử kết nối lại MPU mỗi 2 s |
 | Mất lệnh từ Pi > 500 ms | Arduino | tốc độ đặt = 0 |
 | Watchdog AVR 1 s | Arduino | treo chương trình → tự reset, động cơ tắt khi khởi động |
 | Mất telemetry Arduino > 1 s / mất ảnh > 2 s | Pi | LỖI HỆ THỐNG, dừng; khắc phục xong phải nhấn START |

@@ -17,6 +17,7 @@ Dùng:
   python flash_arduino.py --install-cli      # lần đầu: tự tải arduino-cli
   python flash_arduino.py --compile-only     # chỉ biên dịch (không cần cắm Arduino)
   python flash_arduino.py --port /dev/ttyUSB0
+  python flash_arduino.py --sniffer          # nạp BẢN CHẨN ĐOÁN la bàn LE COMPASS V2 (không phải firmware robot)
 LƯU Ý: tắt main.py trước khi nạp (cổng serial đang bận sẽ nạp lỗi).
 """
 from __future__ import annotations
@@ -42,6 +43,8 @@ from robot import fwconfig  # noqa: E402
 
 FQBN = "arduino:avr:uno"
 SKETCH_DIR = fwconfig.FIRMWARE_DIR
+SNIFFER_DIR = PROJECT_DIR / "firmware" / "le_compass_sniffer"    # bản chẩn đoán la bàn (không điều khiển động cơ)
+SNIFFER_IDENT = "I,LE_SNIFFER"
 LOCAL_BIN = PROJECT_DIR / "tools" / "bin"
 
 
@@ -126,10 +129,11 @@ UPLOAD_HELP = """[flash] NẠP THẤT BẠI (Arduino không trả lời bộ n�
   Chẩn đoán chi tiết (Pi): ROBOT MENU mục 9."""
 
 
-def upload(cli: str, port: str, tries: int = 2, wait_s: float = 5.0) -> bool:
+def upload(cli: str, port: str, tries: int = 2, wait_s: float = 5.0, sketch: Path = None) -> bool:
     """Nạp firmware; lỗi thoáng qua (Arduino vừa cắm, cổng đang bị dò) -> chờ rồi thử lại 1 lần."""
+    sketch = sketch or SKETCH_DIR
     for n in range(1, tries + 1):
-        if run([cli, "upload", "-p", port, "--fqbn", FQBN, str(SKETCH_DIR)], check=False).returncode == 0:
+        if run([cli, "upload", "-p", port, "--fqbn", FQBN, str(sketch)], check=False).returncode == 0:
             return True
         if n < tries:
             info(f"Nạp lỗi – chờ {wait_s:.0f} s rồi thử lại (lần {n + 1}/{tries}) ...")
@@ -150,7 +154,8 @@ def ensure_core(cli: str) -> None:
 # ---------------------------------------------------------------------
 # Kiểm tra sau khi nạp
 # ---------------------------------------------------------------------
-def verify(port: str, expected: str) -> bool:
+def verify(port: str, expected: str, ident: str = "I,ROBOT_FW") -> bool:
+    """Hỏi '?' -> firmware robot: so mã băm cấu hình; bản chẩn đoán (ident khác): chỉ cần đúng tên."""
     try:
         import serial
     except ImportError:
@@ -166,11 +171,14 @@ def verify(port: str, expected: str) -> bool:
             ser.write(b"?\n")
             for _ in range(10):
                 line = ser.readline().decode("ascii", errors="ignore").strip()
-                if line.startswith("I,ROBOT_FW"):
+                if line.startswith(ident + ","):
                     parts = line.split(",")
-                    ok = len(parts) > 3 and parts[3] == expected
+                    ok = expected is None or (len(parts) > 3 and parts[3] == expected)
                     info(f"Arduino trả lời: {line}")
-                    info("KHỚP cấu hình – nạp thành công!" if ok else f"SAI mã băm (mong đợi {expected})")
+                    if expected is None:
+                        info("Bản chẩn đoán đã chạy – nạp thành công!")
+                    else:
+                        info("KHỚP cấu hình – nạp thành công!" if ok else f"SAI mã băm (mong đợi {expected})")
                     return ok
     info("Không nhận được phản hồi từ firmware")
     return False
@@ -183,11 +191,22 @@ def main() -> int:
     ap.add_argument("--install-cli", action="store_true", help="tự tải arduino-cli nếu chưa có")
     ap.add_argument("--compile-only", action="store_true", help="chỉ biên dịch, không nạp")
     ap.add_argument("--no-verify", action="store_true", help="bỏ qua bước kiểm tra sau nạp")
+    ap.add_argument("--sniffer", action="store_true",
+                    help="nạp BẢN CHẨN ĐOÁN la bàn LE COMPASS V2 (đo tín hiệu TX ở A4; động cơ không quay)")
     args = ap.parse_args()
 
-    # 1) Sinh cấu hình
-    digest = fwconfig.write_header(cfg)
-    info(f"Đã sinh {fwconfig.HEADER_PATH.relative_to(PROJECT_DIR)} (mã băm cấu hình {digest})")
+    # 1) Sinh cấu hình (chỉ firmware robot)
+    if args.sniffer:
+        sketch, digest, ident = SNIFFER_DIR, None, SNIFFER_IDENT
+        info("BẢN CHẨN ĐOÁN la bàn LE COMPASS V2 – KHÔNG phải firmware robot: mọi chân L298N = LOW, "
+             "không dùng I2C, chỉ đọc chân A4.")
+    else:
+        sketch, ident = SKETCH_DIR, "I,ROBOT_FW"
+        digest = fwconfig.write_header(cfg)
+        info(f"Đã sinh {fwconfig.HEADER_PATH.relative_to(PROJECT_DIR)} (mã băm cấu hình {digest})")
+        if cfg.IMU_ENABLE:
+            info("CHÚ Ý: firmware robot dùng I2C trên A4/A5 (IMU_ENABLE = True, MPU-6050 kiểu I2C). "
+                 "KHÔNG để dây TX của la bàn LE COMPASS V2 ở A4 khi chạy firmware này.")
 
     # 2) arduino-cli
     cli = find_cli(args.cli)
@@ -203,7 +222,7 @@ def main() -> int:
     ensure_core(cli)
 
     # 4) Biên dịch
-    run([cli, "compile", "--fqbn", FQBN, "--warnings", "default", str(SKETCH_DIR)])
+    run([cli, "compile", "--fqbn", FQBN, "--warnings", "default", str(sketch)])
     if args.compile_only:
         info("Biên dịch xong (không nạp).")
         return 0
@@ -223,13 +242,16 @@ def main() -> int:
         print(f"[flash] LỖI CỔNG: {why}\n        Các cổng đang có:\n{describe_ports()}\n"
               "        Xem lại bằng: python -m serial.tools.list_ports -v")
         return 3
-    if not upload(cli, port):
+    if not upload(cli, port, sketch=sketch):
         return 5
     info("Nạp xong.")
 
     # 6) Kiểm tra
-    if not args.no_verify and not verify(port, digest):
+    if not args.no_verify and not verify(port, digest, ident):
         return 4
+    if args.sniffer:
+        info("Arduino đang chạy BẢN CHẨN ĐOÁN (robot KHÔNG chạy được). Đo: python tools/le_compass_probe.py\n"
+             "        Xong việc: rút dây TX la bàn khỏi A4, nạp lại firmware robot: python flash_arduino.py")
     return 0
 
 

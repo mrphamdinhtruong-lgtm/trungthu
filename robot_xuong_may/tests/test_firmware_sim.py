@@ -35,14 +35,22 @@ def _need():
 
 
 def build_firmware(out: Path) -> Path:
+    return build_sketch(out, fwconfig.FIRMWARE_DIR / "robot_firmware.ino", wire=True)
+
+
+def build_sketch(out: Path, ino: Path, wire: bool = True) -> Path:
+    """Biên dịch 1 sketch + Arduino AVR core (cờ giống arduino-cli, board UNO) -> file .elf trong `out`."""
     inc = ["-I", str(CORE / "cores" / "arduino"), "-I", str(CORE / "variants" / "standard")]
     cfl = ["-c", "-g", "-Os", "-w", "-std=gnu11", "-ffunction-sections", "-fdata-sections", "-flto", "-fno-fat-lto-objects"]
     cxx = ["-c", "-g", "-Os", "-std=gnu++11", "-fpermissive", "-fno-exceptions", "-ffunction-sections",
            "-fdata-sections", "-fno-threadsafe-statics", "-Wno-error=narrowing", "-flto"]
-    wire = CORE / "libraries" / "Wire" / "src"
-    inc += ["-I", str(wire), "-I", str(wire / "utility")]
+    srcs = sorted((CORE / "cores" / "arduino").iterdir())
+    if wire:
+        wdir = CORE / "libraries" / "Wire" / "src"
+        inc += ["-I", str(wdir), "-I", str(wdir / "utility")]
+        srcs += [wdir / "Wire.cpp", wdir / "utility" / "twi.c"]
     objs = []
-    for f in [*sorted((CORE / "cores" / "arduino").iterdir()), wire / "Wire.cpp", wire / "utility" / "twi.c"]:
+    for f in srcs:
         o = out / (f.name + ".o")
         if f.suffix == ".c":
             cmd = ["avr-gcc", *cfl, *DEF, *inc, str(f), "-o", str(o)]
@@ -54,13 +62,12 @@ def build_firmware(out: Path) -> Path:
             continue
         subprocess.run(cmd, check=True, capture_output=True)
         objs.append(str(o))
-    fw = fwconfig.FIRMWARE_DIR
     sk = out / "sketch.o"
-    r = subprocess.run(["avr-g++", *cxx, "-Wall", "-Wextra", *DEF, *inc, "-I", str(fw), "-x", "c++",
-                        str(fw / "robot_firmware.ino"), "-o", str(sk)], capture_output=True, text=True)
+    r = subprocess.run(["avr-g++", *cxx, "-Wall", "-Wextra", *DEF, *inc, "-I", str(ino.parent), "-x", "c++",
+                        str(ino), "-o", str(sk)], capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
     assert "warning" not in r.stderr.lower(), r.stderr            # firmware không có cảnh báo
-    elf = out / "robot_firmware.elf"
+    elf = out / (ino.stem + ".elf")
     subprocess.run(["avr-gcc", "-w", "-Os", "-g", "-flto", "-fuse-linker-plugin", "-Wl,--gc-sections",
                     "-mmcu=atmega328p", "-o", str(elf), str(sk), *objs, "-lm"], check=True, capture_output=True)
     return elf

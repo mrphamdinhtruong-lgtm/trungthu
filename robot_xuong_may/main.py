@@ -95,6 +95,7 @@ class RobotApp:
         self.model_ok = True                       # mô hình có đủ / đúng thứ tự lớp trạm
         self.gpio = None
         self.compass = None
+        self.yaw_src = "none"                      # "imu" = MPU6050 I2C trên Arduino | "pi_compass" | "le_compass_v2" | "none"
         self.running = True
         self.warnings = []
         self._batt_low_since = None
@@ -118,6 +119,7 @@ class RobotApp:
             self.detector = SimDetector(self.world)
             if not cfg.IMU_ENABLE:                        # có MPU-6050: góc quay lấy từ SimLink (Arduino giả)
                 self.compass = SimCompass(self.world)
+            self.yaw_src = "imu" if cfg.IMU_ENABLE else "pi_compass"
             from robot.simworld import SimRouteManager
             self.routes = SimRouteManager(cfg, self.world)
             log.info("CHẾ ĐỘ MÔ PHỎNG – phím O: đặt/xóa người chắn đường trước robot")
@@ -164,15 +166,26 @@ class RobotApp:
                 self.warnings.append("Chưa có mô hình YOLO – chỉ chạy được chế độ tay")
                 self.detector = NullDetector()
                 self.model_ok = False
-            # --- Góc quay: con quay MPU-6050 trên Arduino (gửi kèm telemetry) hoặc la bàn từ trên Pi ---
-            if cfg.IMU_ENABLE:
+            # --- Góc quay: theo HEADING_SENSOR (config.py mục [H0]) ---
+            sensor = getattr(cfg, "HEADING_SENSOR", "mpu6050_i2c")
+            if sensor == "mpu6050_i2c" and cfg.IMU_ENABLE:
+                self.yaw_src = "imu"
                 who = (getattr(self.link, "info", None) or {}).get("imu", 0)
                 if who:
-                    log.info("Con quay MPU-6050 trên Arduino: WHO_AM_I = 0x%02X", who)
+                    log.info("Con quay MPU-6050 I2C trên Arduino: WHO_AM_I = 0x%02X", who)
                 else:
-                    log.warning("Arduino chưa thấy MPU-6050 (SDA->A4, SCL->A5, VCC->5V, GND) – robot vẫn chạy, "
+                    log.warning("Arduino chưa thấy MPU-6050 I2C (SDA->A4, SCL->A5, VCC->5V, GND) – robot vẫn chạy, "
                                 "không giữ hướng được")
+            elif sensor == "le_compass_v2":
+                # Module UART, chưa có giao thức -> KHÔNG đọc, KHÔNG tạo góc giả: robot chạy không giữ hướng.
+                self.yaw_src = "le_compass_v2"
+                log.warning("La bàn LE COMPASS V2 (UART) chưa được hỗ trợ: chưa có giao thức (đo: ROBOT MENU 10 -> 1)"
+                            " – robot chạy KHÔNG giữ hướng")
+                self.warnings.append("La bàn LE COMPASS V2 chưa đọc được – robot không giữ hướng")
+                if cfg.IMU_ENABLE:
+                    log.warning("Firmware đang bật I2C trên A4/A5 (IMU_ENABLE = True) – KHÔNG nối TX/RX la bàn vào A4/A5")
             elif cfg.COMPASS_ENABLE and not a.no_compass:
+                self.yaw_src = "pi_compass"
                 try:
                     from robot.compass import Compass
                     self.compass = Compass(cfg.COMPASS_TYPE, cfg.COMPASS_I2C_BUS, cfg.COMPASS_CAL_FILE).start()
@@ -218,6 +231,10 @@ class RobotApp:
         info = getattr(self.link, "info", None)
         if not info:
             self.warnings.append("Arduino chưa báo thông tin firmware")
+        elif info.get("name") == "LE_SNIFFER":
+            msg = "Arduino đang chạy BẢN CHẨN ĐOÁN la bàn – nạp lại firmware robot (ROBOT MENU mục 8)"
+            log.error(msg)
+            self.warnings.append(msg)
         elif info.get("hash") not in (self.expected_hash, None):
             msg = "Firmware Arduino khác config.py – chạy: python flash_arduino.py"
             log.warning("%s (Arduino=%s, config=%s)", msg, info.get("hash"), self.expected_hash)
@@ -398,12 +415,13 @@ class RobotApp:
             self._last_state = out.state
 
         warnings = list(self.warnings)
-        if cfg.IMU_ENABLE and yaw is None and now - self._t_start > 4.0:
-            warnings.append("Không đọc được con quay MPU-6050 (A4/A5) – không giữ hướng")
+        if self.yaw_src == "imu" and yaw is None and now - self._t_start > 4.0:
+            warnings.append("Không đọc được con quay MPU-6050 I2C (A4/A5) – không giữ hướng")
         if cfg.BATTERY_SENSE_ENABLE and 5.0 < tel.vbat < cfg.BATTERY_WARN_V:
             warnings.append(f"Pin yếu: {tel.vbat:.1f} V")
         info = {"vbat": tel.vbat if tel.vbat > 5.0 else None, "yaw": yaw, "rpm": tel.rpm,
-                "yaw_label": "Góc quay (MPU-6050)" if cfg.IMU_ENABLE else "Hướng la bàn",
+                "yaw_label": {"imu": "Góc quay (MPU-6050)", "le_compass_v2": "La bàn LE COMPASS V2"}.get(
+                    self.yaw_src, "Hướng la bàn"),
                 "ctrl": MODE_NAMES.get(tel.mode, "?"), "fps": self._fps,
                 "yolo_ms": getattr(self.detector, "last_ms", 0.0), "warnings": warnings,
                 "model": f"{getattr(self.detector, 'version', '?')} ({getattr(self.detector, 'backend', '?')})",
@@ -418,9 +436,11 @@ class RobotApp:
 
     def _yaw(self, tel, now: float):
         """Góc quay robot (độ, dương = quay trái) hoặc None nếu không có cảm biến / dữ liệu cũ."""
-        if cfg.IMU_ENABLE and not self.args.no_compass:
+        if self.yaw_src == "imu" and not self.args.no_compass:
             fresh = (now - getattr(tel, "rx_time", 0.0)) < 1.0
             return tel.yaw if (fresh and getattr(tel, "yaw_ok", False)) else None
+        if self.yaw_src == "le_compass_v2":
+            return None                                      # chưa có giao thức -> không có góc (không tạo góc giả)
         return self.compass.yaw_deg if self.compass is not None else None
 
     def run(self) -> None:
