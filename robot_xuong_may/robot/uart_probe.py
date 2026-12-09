@@ -416,6 +416,81 @@ def analyze(cap: Capture, max_msgs: int = 12) -> Tuple[Dict, List[str]]:
 
 
 # ---------------------------------------------------------------------
+# Hỏi – đáp (bản chẩn đoán 1.1, lệnh T): Arduino phát lệnh ra A5, ghi trả lời trên A4
+# ---------------------------------------------------------------------
+def parse_sends(lines: Iterable[str]) -> List[float]:
+    """Dòng W,<số lần>,<lịch lần đầu>,<khoảng cách>,<trễ...> (đơn vị 0,5 µs) -> thời điểm bắt đầu phát (µs)."""
+    for ln in lines:
+        ln = ln.strip()
+        if ln.startswith("W,"):
+            f = [int(x) for x in ln.split(",")[1:] if x]
+            n, first, gap, devs = f[0], f[1], f[2], f[3:]
+            return [(first + k * gap + (devs[k] if k < len(devs) else 0)) * TICK_US for k in range(n)]
+    return []
+
+
+@dataclass
+class Reply:
+    send_us: float                                       # lúc Arduino bắt đầu phát lệnh
+    latency_us: Optional[float]                          # từ hết bit stop của lệnh tới bit start byte trả lời đầu
+    data: List[int]
+
+
+def match_replies(data: Sequence[Tuple[float, int]], sends_us: Sequence[float], tx_bytes: int,
+                  tx_baud: float, end_us: float) -> List[Reply]:
+    """Gán các byte giải mã được cho từng lần phát lệnh (byte nằm giữa lệnh này và lệnh kế tiếp)."""
+    out: List[Reply] = []
+    tx_us = tx_bytes * 10 * 1e6 / tx_baud
+    for k, s in enumerate(sends_us):
+        nxt = sends_us[k + 1] if k + 1 < len(sends_us) else end_us
+        got = [(t, v) for t, v in data if s < t < nxt]
+        lat = (got[0][0] - (s + tx_us)) if got else None
+        out.append(Reply(s, lat, [v for _, v in got]))
+    return out
+
+
+def reply_report(replies: Sequence[Reply], tx: bytes, tx_baud: float) -> Tuple[Dict, List[str]]:
+    """Báo cáo hỏi – đáp. Chỉ SỐ ĐO; cách hiểu 2 byte (góc ×10) ghi rõ là THEO TÀI LIỆU THẾ GIỚI CHIP."""
+    info: Dict = {"sent": len(replies)}
+    name = " ".join(f"0x{b:02X}" + (f" ('{chr(b)}')" if 32 <= b < 127 else "") for b in tx)
+    lines = [f"PHÁT {name} {len(replies)} lần ra A5 ({tx_baud:.0f} baud 8N1) -> trả lời ghi được trên A4:",
+             "  lần   trễ (µs)   byte nhận"]
+    for k, r in enumerate(replies[:30], 1):
+        lat = f"{r.latency_us:8.1f}" if r.latency_us is not None else "       -"
+        lines.append(f"  {k:3d}   {lat}   {_hex(r.data) if r.data else '(không trả lời)'}")
+    answered = [r for r in replies if r.data]
+    lens = Counter(len(r.data) for r in answered)
+    info["answered"] = len(answered)
+    info["lengths"] = dict(lens)
+    lines.append(f"Có trả lời: {len(answered)}/{len(replies)} lần | độ dài: "
+                 + (", ".join(f"{k} byte × {v}" for k, v in sorted(lens.items())) or "-"))
+    if not answered:
+        lines += ["KHÔNG trả lời lệnh này. Kiểm tra: A5 -> 4,7k -> RX la bàn, cầu chia áp xuống GND, GND chung.",
+                  "  Đúng dây mà vẫn im -> la bàn KHÔNG dùng lệnh này: cần tài liệu LE Electronics (không thử lệnh khác)."]
+        return info, lines
+    lat = [r.latency_us for r in answered if r.latency_us is not None]
+    if lat:
+        info["latency_us"] = (min(lat), st.median(lat), max(lat))
+        lines.append(f"Thời gian la bàn trả lời (từ hết lệnh tới byte đầu): nhỏ nhất {min(lat):.0f} µs, "
+                     f"trung vị {st.median(lat):.0f} µs, lớn nhất {max(lat):.0f} µs")
+    two = [r for r in answered if len(r.data) == 2]
+    info["two_byte"] = len(two)
+    if len(two) == len(replies):
+        vals = [int.from_bytes(bytes(r.data), "big", signed=True) for r in two]
+        info["values"] = vals
+        lines.append(f"Mọi lần đều trả đúng 2 byte -> KHỚP mô tả \"gửi về 2 byte dữ liệu\" của tài liệu Thế Giới Chip.")
+        lines.append("THEO TÀI LIỆU THẾ GIỚI CHIP (chưa phải tài liệu LE): giá trị = byte cao × 256 + byte thấp "
+                     "(số có dấu 16 bit), đơn vị 0,1°:")
+        lines.append("  " + ", ".join(f"{v} -> {v / 10:.1f}°" for v in vals[:10]))
+        lines.append(f"  nhỏ nhất {min(vals) / 10:.1f}°, lớn nhất {max(vals) / 10:.1f}°, dao động "
+                     f"{(max(vals) - min(vals)) / 10:.1f}° (la bàn nằm yên thì phải rất nhỏ)")
+        lines.append("  -> Xác nhận bằng cách XOAY la bàn ~90° rồi đo lại: giá trị phải đổi khoảng 900.")
+    else:
+        lines.append("Số byte trả lời KHÔNG đều 2 byte/lần -> chưa khớp tài liệu Thế Giới Chip; gửi file cho người viết code.")
+    return info, lines
+
+
+# ---------------------------------------------------------------------
 # Tạo tín hiệu giả (dùng cho kiểm thử)
 # ---------------------------------------------------------------------
 def synth_capture(messages: Sequence[Sequence[int]], baud: float, period_ms: float,

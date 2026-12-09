@@ -135,12 +135,12 @@ def test_a4_verdict_thresholds():
 # Arduino giả chạy BẢN CHẨN ĐOÁN (cổng serial ảo)
 # ---------------------------------------------------------------------
 class FakeSniffer:
-    def __init__(self, cap=None, ident="I,LE_SNIFFER,1.0,00000000,0,0,0"):
+    def __init__(self, cap=None, ident="I,LE_SNIFFER,1.0,00000000,0,0,0", reply=None):
         import tty
         self.master, self.slave = os.openpty()
         tty.setraw(self.slave)
         self.port = os.ttyname(self.slave)
-        self.cap, self.ident, self.rx = cap, ident, []
+        self.cap, self.ident, self.rx, self.reply = cap, ident, [], reply
         self._stop = threading.Event()
         self._t = threading.Thread(target=self._run, daemon=True)
 
@@ -152,6 +152,15 @@ class FakeSniffer:
         elif line.startswith("M,"):
             cap = self.cap or Capture(1, [], int(line[2:]) * 1000.0)
             out = dump_lines(cap)
+        elif line.startswith("T,") and self.reply is not None:     # bản 1.1: la bàn giả trả 2 byte / lần
+            _, hx, baud, ms, n, gap = line.split(",")
+            baud, ms, n, gap = int(baud), int(ms), int(n), int(gap)
+            vals = [self.reply + 37 * k for k in range(n)]
+            msgs = [[(v >> 8) & 0xFF, v & 0xFF] for v in vals]
+            lead = 2.0 + len(hx) // 2 * 10 * 1000.0 / baud / 1000.0 + 0.05
+            cap = synth_capture(msgs, baud, gap, lead_ms=lead)
+            cap.elapsed_us = ms * 1000.0
+            out = [f"W,{n},4000,{gap * 2000}" + ",0" * n] + dump_lines(cap)
         else:
             out = ["A,ERR,CMD"]
         os.write(self.master, ("\n".join(out) + "\n").encode("ascii"))
@@ -342,3 +351,25 @@ def test_main_does_not_use_yaw_without_le_compass_protocol():
     assert app._yaw(tel, now + 2.0) is None                         # dữ liệu cũ > 1 s -> mất góc
     app.yaw_src = "none"
     assert app._yaw(tel, now) is None
+
+
+@posix_only
+def test_probe_tool_send_command_reports_two_byte_replies():
+    """--send 7a: phát 'z' 20 lần (bản 1.1), báo trả lời 2 byte và cách hiểu THEO TÀI LIỆU THẾ GIỚI CHIP."""
+    with FakeSniffer(None, ident="I,LE_SNIFFER,1.1,00000000,0,0,0", reply=1234) as fs:
+        r = run_script([PROBE, "--port", fs.port, "--send", "7a"], timeout=60)
+        rx = list(fs.rx)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert rx == ["?", "L", "T,7A,115200,532,20,25"]
+    assert "Có trả lời: 20/20 lần | độ dài: 2 byte × 20" in r.stdout
+    assert "THEO TÀI LIỆU THẾ GIỚI CHIP" in r.stdout and "1234 -> 123.4°" in r.stdout
+    saved = re.search(r"Đã lưu: (\S+)", r.stdout).group(1)
+    try:
+        again = run_script([PROBE, "--file", saved], timeout=60)          # phân tích lại: nhớ lệnh T trong file
+        assert again.returncode == 0 and "Có trả lời: 20/20 lần" in again.stdout
+    finally:
+        os.remove(saved)
+    with FakeSniffer(None) as fs:                                         # bản 1.0: chưa có lệnh phát -> từ chối
+        r = run_script([PROBE, "--port", fs.port, "--send", "7a", "--no-save"], timeout=60)
+        rx = list(fs.rx)
+    assert r.returncode != 0 and "cần 1.1" in r.stderr and not any(x.startswith("T,") for x in rx)

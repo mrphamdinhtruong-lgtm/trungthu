@@ -80,13 +80,18 @@ robot **chưa đọc được** la bàn này: robot vẫn chạy nhưng **không
 | GND | **GND** | mass chung – bắt buộc |
 | +5V | **5V** | cùng nguồn 5 V của Arduino → mức TX không vượt 5 V của chân A4 |
 | TX | **điện trở 1 kΩ → A4** | chỉ nối **sau khi** đã nạp bản chẩn đoán (firmware robot hiện tại, `IMU_ENABLE = True`, dùng A4 làm I2C); 1 kΩ hạn dòng ≤ 5 mA nếu lỡ cắm khi A4 đang là I2C |
-| RX | **KHÔNG NỐI** | chưa xác minh mức điện áp chân này (cần tài liệu / máy hiện sóng) |
+| RX | **KHÔNG NỐI** khi chỉ đo; **bản chẩn đoán 1.1** (lệnh hỏi `'z'`): **A5 → 4,7 kΩ → RX**, và từ RX → **2 × 4,7 kΩ nối tiếp** → GND | cầu chia áp: mức cao tại RX ≈ 4,85 × 9,4 / 14,1 ≈ **3,2 V** (chân RX chưa rõ chịu 5 V; STM32 không chịu 5 V tối đa VDD + 0,3 ≈ 3,67 V) |
 
 * **KHÔNG** nối dây la bàn nào vào Raspberry Pi (GPIO Pi chỉ chịu 3,3 V; nguồn 5 V của la bàn không chứng minh TX là 3,3 V),
   **không** dùng D0/D1 (đang là USB tới Pi), **không** nối vào A5.
 * Đo: ROBOT MENU 10 → 1 → gõ `c` (nạp bản chẩn đoán → đấu dây → Enter). Báo cáo baud / kiểu khung / bảng hex lưu ở
   `logs/le_compass_<ngày_giờ>.txt`. Bản chẩn đoán đo được 1200 … 115200 baud (mô phỏng ATmega328P); nhanh hơn → báo "QUÁ NHANH".
-* Xong việc: rút USB, **rút dây TX khỏi A4**, cắm lại, ROBOT MENU **8** nạp lại firmware robot.
+* Xong việc: rút USB, **rút dây TX khỏi A4** (và dây A5 của cầu chia áp), cắm lại, ROBOT MENU **8** nạp lại firmware robot.
+* **Kết quả đo 09/12/2026** (mạch thật): nguồn la bàn 4,85 V; TX nghỉ **3,37 V** (logic 3,3 V); 3 lần ghi (3 s, 3 s, 8 s
+  kèm nhấn nút) → **0 xung**: la bàn **không tự phát**. Trang LE Electronics (La bàn số v2, ROBO-0007) chỉ ghi
+  *"UART – Baudrate 115200"*; link code mẫu (trang v1) đã bị xóa. Tài liệu "La Bàn V2" của **Thế Giới Chip** ghi:
+  gửi `'z'` → la bàn trả **2 byte** (cao, thấp) = số 16 bit, đơn vị 0,1°; `'a'` = đặt lại góc 0 → **chưa phải tài liệu LE**,
+  kiểm chứng bằng: `python tools/le_compass_probe.py --send 7a` (bản chẩn đoán 1.1, phát `'z'` 20 lần, ghi trả lời).
 * Đọc la bàn khi robot chạy (sau khi có giao thức): chân A4 + bộ thu không chặn chỉ đáp ứng ≤ 19200 baud (mô phỏng);
   SoftwareSerial **không dùng được** (trùng ngắt encoder A2/A3, chặn ngắt). Tốc độ cao hơn → phương án phần cứng
   (module I2C–UART SC16IS750 trên A4/A5, Arduino Mega 2560 có Serial1, hoặc vi điều khiển phụ đọc la bàn).
