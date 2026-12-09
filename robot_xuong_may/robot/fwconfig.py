@@ -33,12 +33,27 @@ def _b(x) -> str:
 
 
 def check_pins(cfg) -> None:
-    """A4/A5 vừa là I2C (MPU-6050) vừa là dừng khẩn / đo pin -> không được bật cùng lúc."""
+    """A4/A5 chỉ dùng cho 1 việc: I2C (MPU-6050) / la bàn LE COMPASS V2 (UART) / dừng khẩn + đo pin."""
     if getattr(cfg, "IMU_ENABLE", False):
         used = [n for n in ("ESTOP_INPUT_ENABLE", "BATTERY_SENSE_ENABLE") if getattr(cfg, n, False)]
         if used:
             raise ValueError("robot/config.py: IMU_ENABLE = True dùng A4 (SDA) / A5 (SCL) cho MPU-6050 nên "
                              + " và ".join(used) + " phải = False")
+    if getattr(cfg, "LE_COMPASS_ENABLE", False):
+        used = [n for n in ("IMU_ENABLE", "ESTOP_INPUT_ENABLE", "BATTERY_SENSE_ENABLE") if getattr(cfg, n, False)]
+        if used:
+            raise ValueError("robot/config.py: LE_COMPASS_ENABLE = True dùng A4 (TX la bàn) / A5 (RX la bàn) nên "
+                             + " và ".join(used) + " phải = False")
+        baud = int(getattr(cfg, "LE_COMPASS_BAUD", 115200))
+        if not 19200 <= baud <= 115200:
+            raise ValueError("robot/config.py: LE_COMPASS_BAUD phải trong 19200..115200 (đo được: 115200)")
+        for n in ("LE_COMPASS_WAIT_US", "LE_COMPASS_GAP_US"):
+            if not 5 <= int(getattr(cfg, n, 40)) <= 120:
+                raise ValueError(f"robot/config.py: {n} phải trong 5..120 µs")
+        if not 10 <= int(getattr(cfg, "LE_COMPASS_PERIOD_MS", 20)) <= 1000:
+            raise ValueError("robot/config.py: LE_COMPASS_PERIOD_MS phải trong 10..1000")
+        if not 0.0 < float(getattr(cfg, "LE_COMPASS_DEG_PER_UNIT", 0.1)) <= 1.0:
+            raise ValueError("robot/config.py: LE_COMPASS_DEG_PER_UNIT phải > 0 và ≤ 1")
 
 
 def header_body(cfg) -> str:
@@ -77,6 +92,15 @@ def header_body(cfg) -> str:
         f"#define IMU_I2C_ADDR           0x{int(getattr(cfg, 'IMU_I2C_ADDR', 0x68)):02X}",
         f"#define IMU_YAW_SIGN           {_f(1.0 if getattr(cfg, 'IMU_YAW_SIGN', 1) >= 0 else -1.0)}",
         f"#define IMU_STILL_DPS          {_f(getattr(cfg, 'IMU_STILL_DPS', 1.0))}",
+        "",
+        "// ---- La bàn LE COMPASS V2 (UART hỏi 'z' – đáp 2 byte: A5 -> cầu phân áp -> RX, TX -> 4,7k -> A4) ----",
+        f"#define LE_COMPASS_ENABLE      {_b(getattr(cfg, 'LE_COMPASS_ENABLE', False))}",
+        f"#define LE_COMPASS_BAUD        {int(getattr(cfg, 'LE_COMPASS_BAUD', 115200))}UL",
+        f"#define LE_COMPASS_PERIOD_MS   {int(getattr(cfg, 'LE_COMPASS_PERIOD_MS', 20))}",
+        f"#define LE_COMPASS_WAIT_US     {int(getattr(cfg, 'LE_COMPASS_WAIT_US', 40))}",
+        f"#define LE_COMPASS_GAP_US      {int(getattr(cfg, 'LE_COMPASS_GAP_US', 40))}",
+        f"#define LE_COMPASS_DEG_PER_UNIT {_f(getattr(cfg, 'LE_COMPASS_DEG_PER_UNIT', 0.1))}",
+        f"#define LE_COMPASS_YAW_SIGN    {_f(1.0 if getattr(cfg, 'LE_COMPASS_YAW_SIGN', 1) >= 0 else -1.0)}",
         "",
         "// ---- Bộ điều khiển SAC + DOB ----",
         f"#define CTRL_MODE_DEFAULT      {int(cfg.CONTROLLER_MODE)}",

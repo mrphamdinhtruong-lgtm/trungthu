@@ -15,11 +15,11 @@ pytestmark = pytest.mark.skipif(os.name == "nt", reason="Arduino giả dùng c�
 
 
 @pytest.mark.parametrize("imu,good_hash,expect", [
-    (True, True, ["KHỚP", "LE COMPASS V2", "CHƯA hỗ trợ", "KHÔNG nối TX/RX", "WHO_AM_I = 0x68", "Arduino SẴN SÀNG"]),
-    (False, False, ["KHÁC – nạp lại", "LE COMPASS V2", "Cần xử lý"]),
+    (True, True, ["KHỚP", "LE COMPASS V2", "Đọc la bàn   : CÓ", "Arduino SẴN SÀNG"]),
+    (False, False, ["KHÁC – nạp lại", "LE COMPASS V2", "KHÔNG ĐỌC ĐƯỢC", "Cần xử lý"]),
 ])
 def test_params_describes_arduino(imu, good_hash, expect):
-    assert cfg.HEADING_SENSOR == "le_compass_v2"
+    assert cfg.HEADING_SENSOR == "le_compass_v2" and cfg.LE_COMPASS_ENABLE   # cấu hình giao: firmware đọc la bàn
     from robot.fake_arduino import FakeArduino
     fa = FakeArduino(cfg, fwconfig.config_hash(cfg) if good_hash else "deadbeef", imu=imu).start()
     try:
@@ -29,6 +29,6 @@ def test_params_describes_arduino(imu, good_hash, expect):
     assert r.returncode == 0, r.stderr[-500:]
     for text in expect:
         assert text in r.stdout, r.stdout
-    assert "SDA->A4" not in r.stdout                                   # LE COMPASS V2 không phải I2C
+    assert "SDA->A4" not in r.stdout and "WHO_AM_I" not in r.stdout    # LE COMPASS V2 không phải I2C
     assert "gie" in r.stdout and "mode" in r.stdout
     assert not any(line.startswith("W,") for line in fa.rx_lines)       # không gửi lệnh quay bánh

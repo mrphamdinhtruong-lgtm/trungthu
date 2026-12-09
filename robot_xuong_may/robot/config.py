@@ -55,16 +55,32 @@ DIR_SWITCH_RPM = 4.0                # Encoder 1 kênh: chỉ đổi dấu đếm
 # --- Con quay MPU-6050 TRẦN (module HW-123 / GY-521) nối Arduino qua I2C: SDA -> A4, SCL -> A5, VCC -> 5V, GND -> GND ---
 # CHỈ dành cho HEADING_SENSOR = "mpu6050_i2c" (mục [H0]). Module LE COMPASS V2 (chân GND, +5V, TX, RX) là UART,
 # KHÔNG đấu kiểu này. Khi IMU_ENABLE = True firmware chủ động điều khiển A4/A5 làm I2C -> KHÔNG nối TX la bàn vào A4/A5.
-# Chuyển hẳn sang LE COMPASS V2: đặt IMU_ENABLE = False rồi nạp lại Arduino (ROBOT MENU mục 8).
+# Đang dùng LE COMPASS V2 (mục [B2] ngay dưới) -> IMU_ENABLE = False.
 # MPU-6050 KHÔNG có từ kế: đo góc quay TƯƠNG ĐỐI (0° = hướng robot lúc bật nguồn / mở main.py), không chỉ hướng Bắc.
 # Không bị khung sắt nhà xưởng làm lệch như la bàn từ. Lúc Arduino khởi động phải để robot ĐỨNG YÊN ~1 s (đo độ lệch 0).
-IMU_ENABLE = True                   # False nếu chưa đấu MPU-6050 (robot vẫn chạy, chỉ mất chức năng giữ hướng)
+IMU_ENABLE = False                  # True CHỈ khi gắn MPU-6050 trần vào I2C A4/A5 (và LE_COMPASS_ENABLE = False)
 IMU_I2C_ADDR = 0x68                 # Chân AD0 để trống / nối GND = 0x68; AD0 nối VCC = 0x69
 IMU_YAW_SIGN = 1                    # Quay robot sang TRÁI mà góc GIẢM (module lắp úp ngược) -> đổi thành -1
                                     # Kiểm tra: python tools/motor_test.py imu
 IMU_STILL_DPS = 1.0                 # Robot đứng yên & tốc độ quay đo < ngưỡng này -> tự hiệu chỉnh độ trôi con quay
 
-# A4 / A5 là 2 chân I2C của UNO -> khi IMU_ENABLE = True thì 2 tùy chọn dưới PHẢI để False
+# --- [B2] La bàn LE COMPASS V2 (STM32 + MPU6050, UART) nối ARDUINO – đã đo trên mạch thật 09/12/2026 ---
+#   TX la bàn -> điện trở 4,7k -> A4          (la bàn phát mức 3,3 V, Arduino đọc được)
+#   A5 -> 4,7k -> ● -> RX la bàn, ● -> 2×4,7k nối tiếp -> GND   (mức cao tại RX ≈ 3,2 V – KHÔNG nối thẳng A5)
+#   +5V -> 5V, GND -> GND. Giao thức đo được: 115200 8N1, Arduino gửi 'z' -> la bàn trả 2 byte (cao, thấp),
+#   số có dấu 16 bit CỘNG DỒN, GIẢM khi quay theo chiều kim đồng hồ. Đơn vị 0,1°/đơn vị theo tài liệu
+#   "La Bàn V2" (Thế Giới Chip) – CHƯA kiểm chứng bằng phép xoay chính xác: kiểm tra bằng
+#   python tools/motor_test.py imu (xoay trái đúng 90°) rồi chỉnh LE_COMPASS_DEG_PER_UNIT nếu cần.
+#   Đổi bất kỳ mục nào dưới đây -> nạp lại Arduino (ROBOT MENU mục 8).
+LE_COMPASS_ENABLE = True            # Firmware hỏi la bàn mỗi LE_COMPASS_PERIOD_MS, gửi góc về Pi trong dòng T
+LE_COMPASS_BAUD = 115200            # Đo được 115000–115309 baud (2 lần đo)
+LE_COMPASS_PERIOD_MS = 20           # Hỏi 'z' mỗi 20 ms (mỗi lần khóa ngắt ~0,27 ms)
+LE_COMPASS_WAIT_US = 40             # Chờ byte đầu tối đa (đo được 6–16 µs; la bàn bận trả 100–500 µs -> bỏ lần đó)
+LE_COMPASS_GAP_US = 40              # Chờ byte thứ 2 tối đa sau byte đầu
+LE_COMPASS_DEG_PER_UNIT = 0.1       # Độ / 1 đơn vị giá trị la bàn
+LE_COMPASS_YAW_SIGN = 1             # 1: giá trị la bàn tăng khi quay TRÁI (đã đo). Ngược -> -1
+
+# A4 / A5 là 2 chân I2C của UNO -> khi IMU_ENABLE hoặc LE_COMPASS_ENABLE = True thì 2 tùy chọn dưới PHẢI để False
 ESTOP_INPUT_ENABLE = False          # True: dùng nút dừng khẩn (tiếp điểm NC) nối A4 - GND. CHỈ BẬT KHI ĐÃ ĐẤU
                                     # (bật mà A4 để hở = robot luôn ở trạng thái DỪNG KHẨN)
 BATTERY_SENSE_ENABLE = False        # True: đo áp pin 3S qua cầu phân áp vào A5. CHỈ BẬT KHI ĐÃ ĐẤU cầu

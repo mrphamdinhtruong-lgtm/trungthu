@@ -88,8 +88,13 @@ xac_nhan_quay() {    # $1 = lời nhắc an toàn; trả về 0 nếu người d
 }
 
 nhac_rut_la_ban() {
-  echo "!! Xong việc với la bàn: RÚT cáp USB Arduino, RÚT dây TX la bàn khỏi A4,"
-  echo "   rồi cắm lại USB và chọn mục 8 ở menu chính để nạp lại FIRMWARE ROBOT."
+  if grep -q "^LE_COMPASS_ENABLE = True" robot/config.py 2>/dev/null; then
+    echo "!! Xong việc với la bàn: chọn mục 8 ở menu chính để nạp lại FIRMWARE ROBOT."
+    echo "   GIỮ NGUYÊN dây la bàn (firmware robot đọc la bàn qua A4/A5)."
+  else
+    echo "!! Xong việc với la bàn: RÚT cáp USB Arduino, RÚT dây TX la bàn khỏi A4,"
+    echo "   rồi cắm lại USB và chọn mục 8 ở menu chính để nạp lại FIRMWARE ROBOT."
+  fi
 }
 
 do_la_ban() {   # LE COMPASS V2 = module UART (GND, +5V, TX, RX) – đo baud + khung dữ liệu, KHÔNG đoán giao thức

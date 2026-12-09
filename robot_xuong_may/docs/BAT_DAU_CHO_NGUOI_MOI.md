@@ -42,7 +42,7 @@ Ký hiệu cột "Sửa?": ✏️ thường sửa · 🔧 sửa khi cần · �
 
 | File | Làm gì | Sửa? |
 |---|---|---|
-| `robot_firmware.ino` | Chương trình chính của Arduino: đọc encoder bằng ngắt, chạy 4 bộ điều khiển SAC-DOB mỗi 20 ms, **đọc con quay MPU-6050 trần (I2C A4/A5) → góc quay** (la bàn LE COMPASS V2 = UART: chưa hỗ trợ), nhận lệnh `W/S/E/G…` từ Pi, gửi telemetry `T,…` (kèm góc), tự dừng khi mất lệnh 0.5 s, watchdog | 🔧 hiếm |
+| `robot_firmware.ino` | Chương trình chính của Arduino: đọc encoder bằng ngắt, chạy 4 bộ điều khiển SAC-DOB mỗi 20 ms, **đọc la bàn LE COMPASS V2 (UART phần mềm A4/A5, hỏi `'z'` → 2 byte) → góc quay** (hoặc MPU-6050 trần I2C nếu `IMU_ENABLE`), nhận lệnh `W/S/E/G…` từ Pi, gửi telemetry `T,…` (kèm góc), tự dừng khi mất lệnh 0.5 s, watchdog | 🔧 hiếm |
 | `sac_dob.h` | Thuật toán điều khiển tốc độ SAC + DOB (giống khối PID trong PLC nhưng thích nghi) | 🚫 (trừ khi nghiên cứu thuật toán) |
 | `config_gen.h` | Thông số cho Arduino – **TỰ SINH** từ `robot/config.py` khi chạy `flash_arduino.py` | 🚫 không sửa tay |
 

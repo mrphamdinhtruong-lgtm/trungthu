@@ -18,7 +18,8 @@ Dùng:
     python tools/le_compass_probe.py --send 7a       # (bản chẩn đoán 1.1) phát 'z' 20 lần ra A5, ghi trả lời trên A4
 Mặc định công cụ KHÔNG gửi gì tới la bàn. --send chỉ dùng khi đã nối A5 -> 4,7k -> RX la bàn + cầu chia áp
 4,7k + 4,7k xuống GND (mức cao ~3,2 V). Không quay bánh.
-Xong việc: rút dây TX la bàn khỏi A4 rồi nạp lại firmware robot (ROBOT MENU mục 8).
+Xong việc: nạp lại firmware robot (ROBOT MENU mục 8). LE_COMPASS_ENABLE = True -> GIỮ NGUYÊN dây la bàn;
+IMU_ENABLE = True (I2C) -> phải RÚT dây TX khỏi A4 và dây A5 khỏi cầu phân áp trước khi nạp.
 """
 from __future__ import annotations
 
@@ -36,6 +37,17 @@ from robot.uart_probe import analyze, match_replies, parse_dump, parse_sends, re
 SNIFFER_NAME = "LE_SNIFFER"
 NEED_SNIFFER = ("Arduino đang chạy FIRMWARE ROBOT, chưa phải bản chẩn đoán la bàn.\n"
                 "  -> Nạp bản chẩn đoán: python flash_arduino.py --sniffer   (ROBOT MENU mục 10 -> 1, gõ c)")
+
+
+def done_note() -> str:
+    """Lời nhắc khi đo xong – theo cách firmware robot dùng A4/A5 (robot/config.py)."""
+    try:
+        from robot import config as _cfg
+        if getattr(_cfg, "LE_COMPASS_ENABLE", False):
+            return "Xong việc: nạp lại firmware robot (ROBOT MENU mục 8) – GIỮ NGUYÊN dây la bàn (firmware đọc la bàn qua A4/A5)."
+    except Exception:
+        pass
+    return "Xong việc: RÚT dây TX la bàn khỏi A4 (và dây A5), rồi nạp lại firmware robot (ROBOT MENU mục 8)."
 
 
 def _read_until(ser, stop, timeout_s: float):
@@ -189,7 +201,7 @@ def main() -> int:
         path.write_text("\n".join(header + ["", "--- BÁO CÁO ---"] + report + ["", "--- DỮ LIỆU THÔ ---"] + dump)
                         + "\n", encoding="utf-8")
         print(f"Đã lưu: {path}  (gửi file này cho người viết code)")
-    print("Xong việc: RÚT dây TX la bàn khỏi A4, rồi nạp lại firmware robot (ROBOT MENU mục 8).")
+    print(done_note())
     return 0
 
 

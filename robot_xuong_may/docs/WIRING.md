@@ -4,7 +4,7 @@
 > Nếu đổi chân phải sửa cả hai file rồi chạy lại `python flash_arduino.py`.
 > Sơ đồ hình: `img/so_do_chan_arduino.png`, `img/so_do_nguon.png` (`img/so_do_mpu6050.png` chỉ cho MPU-6050 trần, mục 2b) ·
 > Bảng tích từng dây: `BANG_DAU_DAY_ARDUINO.xlsx` ·
-> **La bàn đang lắp: LE COMPASS V2 = module UART (GND, +5V, TX, RX), KHÔNG phải I2C – xem mục 2a.**
+> **La bàn đang lắp: LE COMPASS V2 = module UART (GND, +5V, TX, RX), KHÔNG phải I2C – firmware robot đọc qua A4/A5 (mục 2a).**
 > Các bước nạp: `NAP_ARDUINO.md`.
 
 ![Sơ đồ chân Arduino](img/so_do_chan_arduino.png)
@@ -56,9 +56,9 @@
 | **D10** (PWM) | L298N #2 **ENB** | PWM bánh RR | **tháo jumper ENB** |
 | **A0** | L298N #2 IN3 | Chiều RR | |
 | **A1** | L298N #2 IN4 | Chiều RR | |
-| **A4** | LE COMPASS V2 – **TX qua 1 kΩ** (chỉ khi đo bằng bản chẩn đoán, mục 2a) | Firmware robot hiện tại (`IMU_ENABLE = True`) dùng A4 làm **I2C SDA** | KHÔNG nối khi chạy firmware robot |
-| **A5** | **không nối** (LE COMPASS V2) | Firmware robot dùng làm I2C SCL | MPU-6050 trần: SCL (mục 2b) |
-| 5V | VCC 4 encoder (+ la bàn khi đo) | Nguồn 5 V | |
+| **A4** | LE COMPASS V2 **TX → 4,7 kΩ → A4** | Firmware nhận 2 byte góc (UART phần mềm 115200, `LE_COMPASS_ENABLE = True`) | GIỮ NỐI khi chạy firmware robot (mục 2a) |
+| **A5** | **A5 → 4,7 kΩ → RX** la bàn, RX → 2 × 4,7 kΩ → GND | Firmware phát lệnh `'z'` (mức cao tại RX ≈ 3,2 V) | cầu chia áp bắt buộc (mục 2a) |
+| 5V | VCC 4 encoder + **+5V la bàn** | Nguồn 5 V | |
 | GND | GND encoder, GND 2 L298N, GND la bàn | Mass chung | |
 
 > Arduino UNO chỉ có 18 chân I/O khả dụng (trừ D0/D1). 4 động cơ × 3 chân + 4 encoder + 2 chân A4/A5 (cảm biến hướng) = **18 chân – dùng hết**.
@@ -66,7 +66,31 @@
 
 **Khuyến nghị:** điện trở 10 kΩ kéo xuống GND tại mỗi chân ENA/ENB để động cơ chắc chắn tắt trong lúc Arduino khởi động / nạp chương trình.
 
-### 2a. La bàn LE COMPASS V2 (cảm biến hướng ĐANG LẮP) – module UART, CHƯA hỗ trợ trong firmware
+### 2a. La bàn LE COMPASS V2 (cảm biến hướng ĐANG LẮP) – module UART, firmware robot đọc qua A4/A5
+
+**Cập nhật 09/12/2026 – firmware robot ĐỌC la bàn** (`robot/config.py` nhóm [B2]: `LE_COMPASS_ENABLE = True`,
+`IMU_ENABLE = False`). Mỗi 20 ms Arduino phát `'z'` (0x7A) ra **A5**, nhận **2 byte** (cao, thấp) trên **A4**
+ở **115200 8N1** (UART phần mềm, tắt ngắt ≤ 0,27 ms/lần – mô phỏng: không mất xung encoder), cộng dồn độ đổi
+→ góc 0…360° gửi lên Pi trong telemetry `T,…` (cờ bit3 = góc hợp lệ; > 300 ms không có trả lời → cờ = 0, Pi cảnh báo).
+Chỉ hỏi khi đường Pi → Arduino đang rảnh (không mất lệnh); giá trị nhảy bất thường bị bỏ, nhảy 2 lần liền → đồng bộ lại.
+
+**Đấu dây khi chạy firmware robot** (= dây đã kiểm tra ngày 09/12/2026) – rút USB Arduino trước khi đấu:
+
+| Chân LE COMPASS V2 | Nối tới Arduino UNO | Kiểm tra (đo thật) |
+|---|---|---|
+| GND | **GND** | mass chung – bắt buộc |
+| +5V | **5V** | 4,85 V khi có tải |
+| TX | **4,7 kΩ → A4** (hàn nối tiếp trên dây, gần la bàn) | TX ↔ đầu A4: 4,54 kΩ; TX nghỉ 3,37 V |
+| RX | **A5 → 4,7 kΩ → ● → RX**; ● → **2 × 4,7 kΩ** nối tiếp → **GND** | A5↔● 4,39 kΩ; ●↔GND 9,26 kΩ; A5↔GND 13,8 kΩ; RX khi A5 mức cao **3,17 V** |
+
+* Kiểm tra sau khi nạp: `python tools/motor_test.py params` → `Đọc la bàn : CÓ – góc hiện tại …`;
+  `python tools/motor_test.py imu` → đặt góc 0, xoay chậm robot **trái đúng 90°** → kiểm tra dấu + gợi ý `LE_COMPASS_DEG_PER_UNIT`.
+* Thang đo `LE_COMPASS_DEG_PER_UNIT = 0.1` theo tài liệu Thế Giới Chip; xoay tay đo được 312°/360° và 145°/180° (chưa
+  chắc do xoay tay / gắn nghiêng / la bàn) → **xác nhận bằng lệnh `imu`**, sửa hệ số nếu lệch > 5° rồi nạp lại.
+* Giá trị la bàn là góc **cộng dồn** (không quay về 0 sau 360°), quay **theo** chiều kim đồng hồ → giảm
+  (= quy ước dương = quay trái của robot, `LE_COMPASS_YAW_SIGN = 1`). Lệnh `G` chỉ đặt mốc 0 trên Arduino (không gửi `'a'`).
+
+Phần dưới: lịch sử đo + bản chẩn đoán (chỉ dùng khi cần đo lại tín hiệu).
 
 Module **LE COMPASS V2** (bên trong MPU6050 + STM32) có 4 chân **GND, +5V, TX, RX** – đây là cổng **UART**, **KHÔNG phải I2C**:
 **không** nối TX/RX vào A4/A5 như SDA/SCL. Chưa có tài liệu nhà sản xuất (baud, khung dữ liệu, cách mã hóa góc), nên firmware
@@ -86,15 +110,17 @@ robot **chưa đọc được** la bàn này: robot vẫn chạy nhưng **không
   **không** dùng D0/D1 (đang là USB tới Pi), **không** nối vào A5.
 * Đo: ROBOT MENU 10 → 1 → gõ `c` (nạp bản chẩn đoán → đấu dây → Enter). Báo cáo baud / kiểu khung / bảng hex lưu ở
   `logs/le_compass_<ngày_giờ>.txt`. Bản chẩn đoán đo được 1200 … 115200 baud (mô phỏng ATmega328P); nhanh hơn → báo "QUÁ NHANH".
-* Xong việc: rút USB, **rút dây TX khỏi A4** (và dây A5 của cầu chia áp), cắm lại, ROBOT MENU **8** nạp lại firmware robot.
+* Xong việc: ROBOT MENU **8** nạp lại firmware robot – **giữ nguyên dây la bàn** khi `LE_COMPASS_ENABLE = True`
+  (chỉ khi `LE_COMPASS_ENABLE = False` / `IMU_ENABLE = True` mới phải rút TX khỏi A4 và dây A5 trước).
 * **Kết quả đo 09/12/2026** (mạch thật): nguồn la bàn 4,85 V; TX nghỉ **3,37 V** (logic 3,3 V); 3 lần ghi (3 s, 3 s, 8 s
   kèm nhấn nút) → **0 xung**: la bàn **không tự phát**. Trang LE Electronics (La bàn số v2, ROBO-0007) chỉ ghi
   *"UART – Baudrate 115200"*; link code mẫu (trang v1) đã bị xóa. Tài liệu "La Bàn V2" của **Thế Giới Chip** ghi:
   gửi `'z'` → la bàn trả **2 byte** (cao, thấp) = số 16 bit, đơn vị 0,1°; `'a'` = đặt lại góc 0 → **chưa phải tài liệu LE**,
   kiểm chứng bằng: `python tools/le_compass_probe.py --send 7a` (bản chẩn đoán 1.1, phát `'z'` 20 lần, ghi trả lời).
-* Đọc la bàn khi robot chạy (sau khi có giao thức): chân A4 + bộ thu không chặn chỉ đáp ứng ≤ 19200 baud (mô phỏng);
-  SoftwareSerial **không dùng được** (trùng ngắt encoder A2/A3, chặn ngắt). Tốc độ cao hơn → phương án phần cứng
-  (module I2C–UART SC16IS750 trên A4/A5, Arduino Mega 2560 có Serial1, hoặc vi điều khiển phụ đọc la bàn).
+* **Kết quả `--send 7a` (mạch thật, bản chẩn đoán 1.1):** 20/20 lần trả **đúng 2 byte**, 115309 baud, 8N1/8N2 khớp 100 %,
+  trễ trả lời trung vị 10 µs (tối đa 0,5 ms); nằm yên dao động ≤ 0,1; xoay → giá trị đổi (ví dụ 1228 → −220 khi xoay
+  nửa vòng theo chiều kim đồng hồ). Vì la bàn **chỉ trả lời khi được hỏi**, Arduino tự chọn lúc hỏi → đọc được bằng
+  phần mềm trên A4/A5 (không cần SC16IS750 / Mega). SoftwareSerial vẫn **không dùng** (trùng ngắt encoder A2/A3).
 
 ### 2b. (Phương án khác) Con quay MPU-6050 TRẦN nối I2C – KHÔNG áp dụng cho LE COMPASS V2
 

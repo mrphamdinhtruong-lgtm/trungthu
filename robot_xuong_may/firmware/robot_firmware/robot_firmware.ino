@@ -4,7 +4,7 @@
  * =====================================================================
  *  Nhiệm vụ: nhận tốc độ đặt 4 bánh mecanum từ Raspberry Pi 4 qua USB,
  *            điều khiển tốc độ từng động cơ JGB37-520 bằng SAC + DOB,
- *            đọc con quay MPU-6050 (góc quay robot),
+ *            đọc góc quay robot: la bàn LE COMPASS V2 (UART, A4/A5) hoặc con quay MPU-6050 (I2C, A4/A5),
  *            gửi tốc độ đo / góc quay / trạng thái về Pi.
  *
  *  KHÔNG mở file này bằng Arduino IDE để sửa thông số!
@@ -19,9 +19,10 @@
  *   A3    : Encoder kênh A – bánh RR (PCINT11)
  *   L298N #1 (trước): ENA=D5  IN1=D4  IN2=D7  (FL) | ENB=D6  IN3=D8  IN4=D11 (FR)
  *   L298N #2 (sau)  : ENA=D9  IN1=D12 IN2=D13 (RL) | ENB=D10 IN3=A0  IN4=A1  (RR)
- *   A4    : SDA của MPU-6050 (IMU_ENABLE)  | hoặc nút dừng khẩn NC về GND (ESTOP_ENABLE)
- *   A5    : SCL của MPU-6050 (IMU_ENABLE)  | hoặc đo áp pin qua cầu phân áp 10k/4.7k (BATT_ENABLE)
- *   5V/GND: VCC/GND của MPU-6050 (module có ổn áp 3.3 V sẵn)
+ *   A4    : SDA của MPU-6050 (IMU_ENABLE)  | TX la bàn qua 4,7k (LE_COMPASS_ENABLE) | nút dừng khẩn (ESTOP_ENABLE)
+ *   A5    : SCL của MPU-6050 (IMU_ENABLE)  | -> cầu phân áp 4,7k/9,4k -> RX la bàn (LE_COMPASS_ENABLE)
+ *           | hoặc đo áp pin qua cầu phân áp 10k/4.7k (BATT_ENABLE)
+ *   5V/GND: VCC/GND của MPU-6050 hoặc +5V/GND của la bàn LE COMPASS V2
  *
  *  ---------------------- GIAO THỨC (ASCII, kết thúc '\n') ------------
  *   Pi -> Arduino
@@ -34,10 +35,10 @@
  *     P,ten,giatri    chỉnh tham số khi đang chạy (xem setParam), vd: P,gie,8
  *     Q               in toàn bộ tham số
  *     D,i             gửi dữ liệu debug chi tiết bánh i mỗi chu kỳ (-1 = tắt)
- *     G               đo lại độ lệch 0 con quay + đặt góc = 0 (robot phải đứng yên, mất ~0.5 s)
+ *     G               đặt góc = 0 (MPU-6050: đo lại độ lệch 0, robot phải đứng yên ~0.5 s)
  *     ?               thông tin firmware
  *   Arduino -> Pi
- *     I,ROBOT_FW,ver,hash,Ts_ms,mode,imu     imu = mã WHO_AM_I của MPU (0 = không thấy / tắt)
+ *     I,ROBOT_FW,ver,hash,Ts_ms,mode,imu     imu = mã WHO_AM_I của MPU (0 = không thấy / tắt / dùng la bàn LE)
  *     T,ms,rpm0..3,u0..3,flags,mode,vbat,yaw  (mỗi TELEMETRY_PERIOD_MS; yaw độ 0..360, dương = quay trái)
  *        flags: bit0 = dừng khẩn, bit1 = mất lệnh (timeout), bit2 = vòng hở, bit3 = góc yaw hợp lệ
  *     X,ms,i,ref_rpm,ym_rpm,y_rpm,u,dhat,Ke,Kx,Ku   (khi bật D,i)
@@ -56,6 +57,9 @@
 #endif
 #if IMU_ENABLE && (ESTOP_ENABLE || BATT_ENABLE)
 #error "A4/A5 dang dung cho MPU-6050 (I2C) -> tat ESTOP_INPUT_ENABLE va BATTERY_SENSE_ENABLE trong robot/config.py"
+#endif
+#if LE_COMPASS_ENABLE && (IMU_ENABLE || ESTOP_ENABLE || BATT_ENABLE)
+#error "A4/A5 dang dung cho la ban LE COMPASS V2 -> tat IMU_ENABLE, ESTOP_INPUT_ENABLE, BATTERY_SENSE_ENABLE"
 #endif
 
 #define FW_VERSION "1.1.0"
@@ -253,6 +257,155 @@ void imuUpdate(float dt, bool still) {
   yawDeg += IMU_YAW_SIGN * (r / GYRO_LSB_PER_DPS) * dt;
   if (yawDeg >= 360.0f) yawDeg -= 360.0f;
   if (yawDeg < 0.0f) yawDeg += 360.0f;
+}
+#endif
+
+// =====================================================================
+//  LA BÀN LE COMPASS V2 – UART 115200 8N1 kiểu HỎI – ĐÁP (đã đo trên mạch thật 09/12/2026)
+//   A5 (PC5) -> 4,7k -> ● -> RX la bàn, ● -> 9,4k -> GND  (mức cao tại RX ≈ 3,2 V)
+//   TX la bàn (3,3 V) -> 4,7k -> A4 (PC4)
+//   Arduino gửi 'z' (0x7A) -> la bàn trả 2 byte (byte cao, byte thấp) sau ~6–16 µs
+//   (khoảng 1/5 số lần la bàn bận: trả muộn 100–500 µs -> bỏ lần đó, hỏi lại chu kỳ sau).
+//   Giá trị = số nguyên có dấu 16 bit, CỘNG DỒN (không quay về 0 sau 360°),
+//   GIẢM khi robot quay theo chiều kim đồng hồ. Đơn vị LE_COMPASS_DEG_PER_UNIT (mặc định 0,1°).
+//   Firmware chỉ lấy ĐỘ THAY ĐỔI giữa 2 lần đọc -> yaw = 0 lúc Arduino khởi động / lệnh G.
+//   UART phần mềm, đếm thời gian bằng Timer2 (0,5 µs/nhịp, D3/D11 không dùng PWM).
+//   Mỗi lần hỏi KHÓA NGẮT ~0,27 ms (tối đa ~0,4 ms) và chỉ hỏi khi đường nhận từ Pi đang rảnh.
+//   KHÔNG gửi lệnh nào khác cho la bàn (lệnh 'a' đặt góc 0 chưa kiểm chứng).
+// =====================================================================
+#if LE_COMPASS_ENABLE
+#define CMP_TX_MASK      _BV(5)              // PC5 = A5
+#define CMP_RX_MASK      _BV(4)              // PC4 = A4
+#define CMP_CMD          0x7A                // 'z'
+#define CMP_BIT_Q8       ((uint16_t)((2000000UL * 256UL + LE_COMPASS_BAUD / 2) / LE_COMPASS_BAUD))
+#define CMP_WAIT_TICKS   ((uint8_t)(LE_COMPASS_WAIT_US * 2))      // chờ byte đầu (nhịp 0,5 µs)
+#define CMP_GAP_TICKS    ((uint8_t)(LE_COMPASS_GAP_US * 2))       // chờ byte thứ 2
+#define CMP_VALID_MS     300                 // không đọc được quá lâu -> báo mất góc
+#define CMP_IDLE_TICKS   200                 // đường nhận từ Pi phải rảnh >= 100 µs mới hỏi la bàn
+
+uint32_t cmpLastOkMs = 0;
+uint32_t cmpLastTryMs = 0;
+int16_t cmpRawPrev = 0;
+int16_t cmpCand = 0;
+bool cmpHave = false;
+bool cmpCandHave = false;
+bool rxDropLine = false;                     // mất byte từ Pi trong lúc khóa ngắt -> bỏ dòng đang nhận
+
+static inline void cmpWaitUntil(uint8_t target) {
+  while ((int8_t)(TCNT2 - target) < 0) {}
+}
+
+/* Phát 1 byte 8N1 ra A5 – gọi khi ĐÃ KHÓA NGẮT */
+static void cmpSendByte(uint8_t b) {
+  uint8_t t0 = TCNT2;
+  PORTC &= ~CMP_TX_MASK;                     // bit start
+  uint16_t acc = 0;
+  for (uint8_t i = 0; i < 9; i++) {          // 8 bit dữ liệu (LSB trước) rồi bit stop
+    acc += CMP_BIT_Q8;
+    cmpWaitUntil(t0 + (uint8_t)(acc >> 8));
+    if (i == 8 || (b & 1)) PORTC |= CMP_TX_MASK;
+    else PORTC &= ~CMP_TX_MASK;
+    b >>= 1;
+  }
+  acc += CMP_BIT_Q8;
+  cmpWaitUntil(t0 + (uint8_t)(acc >> 8));    // hết bit stop
+}
+
+/* Nhận 1 byte 8N1 trên A4: chờ bit start tối đa `wait` nhịp tính từ `from` – gọi khi ĐÃ KHÓA NGẮT */
+static bool cmpRecvByte(uint8_t from, uint8_t wait, uint8_t* out) {
+  while (PINC & CMP_RX_MASK) {
+    if ((uint8_t)(TCNT2 - from) > wait) return false;   // la bàn không trả lời / đang bận
+  }
+  uint8_t t0 = TCNT2;                        // cạnh xuống của bit start (trễ < 0,5 µs)
+  uint16_t acc = CMP_BIT_Q8 / 2;
+  cmpWaitUntil(t0 + (uint8_t)(acc >> 8));
+  if (PINC & CMP_RX_MASK) return false;      // xung nhiễu, không phải bit start
+  uint8_t b = 0;
+  for (uint8_t i = 0; i < 8; i++) {          // lấy mẫu giữa mỗi bit
+    acc += CMP_BIT_Q8;
+    cmpWaitUntil(t0 + (uint8_t)(acc >> 8));
+    b >>= 1;
+    if (PINC & CMP_RX_MASK) b |= 0x80;
+  }
+  acc += CMP_BIT_Q8;
+  cmpWaitUntil(t0 + (uint8_t)(acc >> 8));    // giữa bit stop
+  if (!(PINC & CMP_RX_MASK)) return false;   // sai khung
+  *out = b;
+  return true;
+}
+
+/* Đường nhận từ Pi (D0) rảnh liên tục >= 100 µs và không còn byte chờ xử lý */
+static bool cmpPiIdle() {
+  uint8_t t0 = TCNT2;
+  while ((uint8_t)(TCNT2 - t0) < CMP_IDLE_TICKS) {
+    if (!(PIND & _BV(0))) return false;
+  }
+  return Serial.available() == 0;
+}
+
+/* 1 lần hỏi – đáp. Trả về true + giá trị thô nếu nhận đủ 2 byte đúng khung */
+static bool cmpTransact(int16_t* val) {
+  uint8_t b0 = 0, b1 = 0;
+  bool ok = false;
+  uint8_t sreg = SREG;
+  noInterrupts();
+  cmpSendByte(CMP_CMD);
+  if (cmpRecvByte(TCNT2, CMP_WAIT_TICKS, &b0) && cmpRecvByte(TCNT2, CMP_GAP_TICKS, &b1)) ok = true;
+  if (UCSR0A & _BV(DOR0)) rxDropLine = true; // Pi gửi đúng lúc khóa ngắt -> mất byte -> bỏ dòng đó
+  SREG = sreg;
+  if (ok) *val = (int16_t)(((uint16_t)b0 << 8) | b1);
+  return ok;
+}
+
+bool cmpValid() {
+  return cmpHave && (millis() - cmpLastOkMs) < CMP_VALID_MS;
+}
+
+void cmpBegin() {
+  TCCR2A = 0;                                // Timer2 chạy tự do, chia 8 -> 0,5 µs/nhịp
+  TCCR2B = _BV(CS21);
+  TIMSK2 = 0;
+  PORTC |= CMP_TX_MASK;                      // A5: ngõ ra, mức nghỉ 1
+  DDRC |= CMP_TX_MASK;
+  DDRC &= ~CMP_RX_MASK;                      // A4: ngõ vào có kéo lên (la bàn rút ra -> vẫn ở mức nghỉ)
+  PORTC |= CMP_RX_MASK;
+}
+
+/* Gọi từ loop() mỗi LE_COMPASS_PERIOD_MS (khi đường nhận từ Pi rảnh) */
+void cmpUpdate() {
+  int16_t r;
+  if (!cmpTransact(&r)) return;
+  uint32_t now = millis();
+  if (!cmpHave) {                            // lần đầu: lấy làm mốc, góc giữ nguyên
+    cmpHave = true;
+    cmpRawPrev = r;
+    cmpLastOkMs = now;
+    return;
+  }
+  int16_t d = (int16_t)(r - cmpRawPrev);     // hiệu 16 bit: đúng cả khi giá trị thô tràn ±32768
+  uint32_t age = now - cmpLastOkMs;
+  if (age > 1000UL) age = 1000UL;
+  // Giới hạn hợp lý: 5° + 1000 °/s × thời gian từ lần đọc trước (robot không quay nhanh hơn)
+  float maxStep = (5.0f + 1.0f * (float)age) / LE_COMPASS_DEG_PER_UNIT;
+  if (fabsf((float)d) > maxStep) {
+    // Bước nhảy bất thường: chưa tin. Lần sau vẫn ở giá trị mới -> la bàn tự đổi mốc (vd khởi động lại)
+    // -> lấy giá trị mới làm mốc, KHÔNG cộng bước nhảy vào góc.
+    if (cmpCandHave && fabsf((float)(int16_t)(r - cmpCand)) <= 5.0f / LE_COMPASS_DEG_PER_UNIT) {
+      cmpRawPrev = r;
+      cmpLastOkMs = now;
+      cmpCandHave = false;
+    } else {
+      cmpCand = r;
+      cmpCandHave = true;
+    }
+    return;
+  }
+  cmpCandHave = false;
+  cmpRawPrev = r;
+  cmpLastOkMs = now;
+  yawDeg += LE_COMPASS_YAW_SIGN * LE_COMPASS_DEG_PER_UNIT * (float)d;
+  while (yawDeg >= 360.0f) yawDeg -= 360.0f;
+  while (yawDeg < 0.0f) yawDeg += 360.0f;
 }
 #endif
 
@@ -518,6 +671,9 @@ void sendTelemetry() {
   if (estopLatched) flags |= FLAG_ESTOP;
   if (cmdTimeout) flags |= FLAG_TIMEOUT;
   if (openLoop) flags |= FLAG_OPENLOOP;
+#if LE_COMPASS_ENABLE
+  imuOk = cmpValid();
+#endif
   if (imuOk) flags |= FLAG_YAW_OK;
   Serial.print(F("T,"));
   Serial.print(millis());
@@ -668,6 +824,13 @@ void handleLine(char* line) {
         lastStepUs = micros();                    // bỏ qua khoảng thời gian đo
         nextCtrlUs = lastStepUs + CTRL_PERIOD_US;
       }
+#elif LE_COMPASS_ENABLE
+      if (cmpValid()) {                           // la bàn: chỉ đặt mốc góc = 0 (không gửi lệnh cho la bàn)
+        yawDeg = 0.0f;
+        Serial.println(F("A,OK,G"));
+      } else {
+        Serial.println(F("A,ERR,G_IMU"));
+      }
 #else
       Serial.println(F("A,ERR,G_OFF"));
 #endif
@@ -687,6 +850,14 @@ void readSerial() {
   while (Serial.available() > 0) {
     char c = (char)Serial.read();
     if (c == '\n' || c == '\r') {
+#if LE_COMPASS_ENABLE
+      if (rxDropLine) {                           // dòng này mất ký tự (lúc hỏi la bàn) -> bỏ, Pi gửi lại
+        rxDropLine = false;
+        rxLen = 0;
+        Serial.println(F("A,ERR,RXLOST"));
+        continue;
+      }
+#endif
       if (rxLen > 0) {
         rxBuf[rxLen] = 0;
         handleLine(rxBuf);
@@ -745,6 +916,9 @@ void setup() {
 #if IMU_ENABLE
   imuBegin();                                     // ~0.7 s: robot phải đứng yên
 #endif
+#if LE_COMPASS_ENABLE
+  cmpBegin();
+#endif
   printInfo();
 
   lastCmdMs = millis() - CMD_TIMEOUT_MS - 1;     // chưa có lệnh -> đứng yên
@@ -769,6 +943,13 @@ void loop() {
     if ((int32_t)(nowUs - nextCtrlUs) >= 0) nextCtrlUs = nowUs + CTRL_PERIOD_US;  // bị trễ -> đồng bộ lại
     controlStep();
   }
+
+#if LE_COMPASS_ENABLE
+  if (millis() - cmpLastTryMs >= LE_COMPASS_PERIOD_MS && cmpPiIdle()) {
+    cmpLastTryMs = millis();
+    cmpUpdate();
+  }
+#endif
 
   uint32_t nowMs = millis();
   if (nowMs - lastTelMs >= TELEMETRY_PERIOD_MS) {

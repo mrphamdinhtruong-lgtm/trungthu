@@ -4,7 +4,7 @@
 #ifndef CONFIG_GEN_H
 #define CONFIG_GEN_H
 
-#define FW_CONFIG_HASH         "b4960a64"
+#define FW_CONFIG_HASH         "90bc2c2b"
 
 // ---- Truyền thông & thời gian ----
 #define SERIAL_BAUD            115200UL
@@ -33,10 +33,19 @@
 #define BATT_DIVIDER_RATIO     3.1276595744680846f
 
 // ---- Con quay MPU-6050 (I2C: SDA = A4, SCL = A5) ----
-#define IMU_ENABLE             1
+#define IMU_ENABLE             0
 #define IMU_I2C_ADDR           0x68
 #define IMU_YAW_SIGN           1.0f
 #define IMU_STILL_DPS          1.0f
+
+// ---- La bàn LE COMPASS V2 (UART hỏi 'z' – đáp 2 byte: A5 -> cầu phân áp -> RX, TX -> 4,7k -> A4) ----
+#define LE_COMPASS_ENABLE      1
+#define LE_COMPASS_BAUD        115200UL
+#define LE_COMPASS_PERIOD_MS   20
+#define LE_COMPASS_WAIT_US     40
+#define LE_COMPASS_GAP_US      40
+#define LE_COMPASS_DEG_PER_UNIT 0.1f
+#define LE_COMPASS_YAW_SIGN    1.0f
 
 // ---- Bộ điều khiển SAC + DOB ----
 #define CTRL_MODE_DEFAULT      2

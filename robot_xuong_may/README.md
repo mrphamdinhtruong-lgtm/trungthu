@@ -29,7 +29,7 @@ Robot 4 bánh mecanum tự đi đến **TRẠM 1 → TRẠM 2 → TRẠM 3**, d�
 | Động cơ | 4 × **JGB37-520 12 V 110 RPM có encoder Hall** (11 xung/vòng, hộp số ~1:90) – dùng kênh A |
 | Bánh | 4 × **mecanum 97 mm** (bố trí chữ X) |
 | Nguồn | Pin **LiPo 3S** (11.1 V) + mạch hạ áp **5 V ≥ 3 A** riêng cho Pi (cần bổ sung) |
-| La bàn | **LE COMPASS V2** (MPU6050 + STM32, chân GND/+5V/TX/RX = **UART**, không phải I2C) – **chưa hỗ trợ** (chưa có tài liệu giao thức): robot chạy không giữ hướng. Đo baud/khung: ROBOT MENU 10 → 1 (`docs/WIRING.md` mục 2a). Firmware vẫn hỗ trợ MPU-6050 trần nối I2C A4/A5 (mục 2b) |
+| La bàn | **LE COMPASS V2** (MPU6050 + STM32, chân GND/+5V/TX/RX = **UART 115200**, không phải I2C): Arduino hỏi `'z'` qua A5 (cầu chia áp 3,2 V), nhận 2 byte trên A4 mỗi 20 ms → góc gửi Pi (`docs/WIRING.md` mục 2a). Firmware vẫn hỗ trợ MPU-6050 trần nối I2C A4/A5 (mục 2b, `IMU_ENABLE`) |
 | HMI | Màn hình HDMI/DSI 5"–7" 800×480 gắn Pi (giao diện tiếng Việt có dấu) + LCD 16×2 I2C (tùy chọn) |
 | Thị giác | **YOLO11n** (Ultralytics) – 1 mô hình chung, lớp `0=tram_1, 1=tram_2, 2=tram_3`, ảnh 416, chạy **`best.onnx` bằng onnxruntime** (không cần torch trên Pi) |
 | Truyền thông | Pi ↔ Arduino: **USB-Serial 115200 8N1, giao thức ASCII** (xem đầu `robot_firmware.ino`) |
@@ -174,7 +174,7 @@ nền Pi có biểu tượng **ROBOT MENU**; bấm đúp rồi gõ số: 1 cập
 |---|---|---|
 | Nút dừng khẩn nấm NC cắt nguồn động cơ | **phần cứng** | mất nguồn L298N ngay lập tức |
 | Dừng khẩn phần mềm (phím / nút STOP / lệnh `E,1`) | Arduino | phanh 4 động cơ, chốt, chỉ xóa bằng lệnh `E,0` (A4 đã dùng cho MPU-6050 nên không còn chân báo nút về Arduino) |
-| Mất con quay MPU-6050 / LE COMPASS V2 chưa đọc được | Arduino + Pi | cờ "góc hợp lệ" = 0 (hoặc `HEADING_SENSOR = "le_compass_v2"`): Pi báo cảnh báo, KHÔNG tạo góc giả, robot vẫn chạy (không giữ hướng); Arduino tự thử kết nối lại MPU mỗi 2 s |
+| Mất con quay MPU-6050 / la bàn LE COMPASS V2 không trả lời > 300 ms | Arduino + Pi | cờ "góc hợp lệ" = 0: Pi báo cảnh báo, KHÔNG tạo góc giả, robot vẫn chạy (không giữ hướng); Arduino tiếp tục hỏi la bàn mỗi 20 ms (MPU: thử kết nối lại mỗi 2 s) |
 | Mất lệnh từ Pi > 500 ms | Arduino | tốc độ đặt = 0 |
 | Watchdog AVR 1 s | Arduino | treo chương trình → tự reset, động cơ tắt khi khởi động |
 | Mất telemetry Arduino > 1 s / mất ảnh > 2 s | Pi | LỖI HỆ THỐNG, dừng; khắc phục xong phải nhấn START |

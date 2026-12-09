@@ -38,7 +38,9 @@ class FakeArduino:
         self.estop = False
         self.mode = int(cfg.CONTROLLER_MODE)
         self.vbat = vbat
-        self.imu = imu                               # có con quay MPU-6050 (giả) không
+        self.imu = imu                               # có cảm biến hướng (giả) không
+        # Giống firmware: LE_COMPASS_ENABLE -> la bàn LE COMPASS V2 qua A4/A5 (WHO_AM_I báo 0, G không cần đứng yên)
+        self.le_compass = bool(getattr(cfg, "LE_COMPASS_ENABLE", False)) and not getattr(cfg, "IMU_ENABLE", False)
         self.yaw = 0.0
         from robot.kinematics import MecanumKinematics
         self._kin = MecanumKinematics.from_config(cfg)
@@ -74,7 +76,7 @@ class FakeArduino:
 
     def _info(self) -> str:
         return (f"I,ROBOT_FW,fake,{self.hash},{int(self.cfg.CONTROL_PERIOD_MS)},{self.mode},"
-                f"{0x68 if self.imu else 0}")
+                f"{0x68 if self.imu and not self.le_compass else 0}")
 
     def _send(self, line: str) -> None:
         if self.dropped:
@@ -133,6 +135,12 @@ class FakeArduino:
         elif c == "D" and vals:
             self.debug_motor = int(vals[0]) if 0 <= vals[0] <= 3 else -1
             self._send(f"A,OK,D,{self.debug_motor}")
+        elif c == "G" and self.le_compass:
+            if self.imu:
+                self.yaw = 0.0
+                self._send("A,OK,G")
+            else:
+                self._send("A,ERR,G_IMU")
         elif c == "G":
             if any(abs(x) > 2.0 for x in self.rpm) or any(abs(x) > 1e-3 for x in self.target):
                 self._send("A,ERR,G_MOVING")

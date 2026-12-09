@@ -176,9 +176,14 @@ class RobotApp:
                 else:
                     log.warning("Arduino chưa thấy MPU-6050 I2C (SDA->A4, SCL->A5, VCC->5V, GND) – robot vẫn chạy, "
                                 "không giữ hướng được")
-            elif sensor == "le_compass_v2":
-                # Module UART, chưa có giao thức -> KHÔNG đọc, KHÔNG tạo góc giả: robot chạy không giữ hướng.
+            elif sensor == "le_compass_v2" and getattr(cfg, "LE_COMPASS_ENABLE", False):
+                # Firmware Arduino hỏi la bàn ('z' -> 2 byte, 115200) qua A4/A5, gửi góc trong dòng T
                 self.yaw_src = "le_compass_v2"
+                log.info("La bàn LE COMPASS V2 trên Arduino (A4/A5, UART 115200) – góc 0° = hướng lúc Arduino "
+                         "khởi động / lệnh G")
+            elif sensor == "le_compass_v2":
+                # LE_COMPASS_ENABLE = False -> KHÔNG đọc, KHÔNG tạo góc giả: robot chạy không giữ hướng.
+                self.yaw_src = "le_compass_v2_off"
                 log.warning("La bàn LE COMPASS V2 (UART) chưa được hỗ trợ: chưa có giao thức (đo: ROBOT MENU 10 -> 1)"
                             " – robot chạy KHÔNG giữ hướng")
                 self.warnings.append("La bàn LE COMPASS V2 chưa đọc được – robot không giữ hướng")
@@ -417,10 +422,13 @@ class RobotApp:
         warnings = list(self.warnings)
         if self.yaw_src == "imu" and yaw is None and now - self._t_start > 4.0:
             warnings.append("Không đọc được con quay MPU-6050 I2C (A4/A5) – không giữ hướng")
+        if self.yaw_src == "le_compass_v2" and yaw is None and now - self._t_start > 4.0:
+            warnings.append("Không đọc được la bàn LE COMPASS V2 (A4/A5) – không giữ hướng")
         if cfg.BATTERY_SENSE_ENABLE and 5.0 < tel.vbat < cfg.BATTERY_WARN_V:
             warnings.append(f"Pin yếu: {tel.vbat:.1f} V")
         info = {"vbat": tel.vbat if tel.vbat > 5.0 else None, "yaw": yaw, "rpm": tel.rpm,
-                "yaw_label": {"imu": "Góc quay (MPU-6050)", "le_compass_v2": "La bàn LE COMPASS V2"}.get(
+                "yaw_label": {"imu": "Góc quay (MPU-6050)", "le_compass_v2": "La bàn LE COMPASS V2",
+                              "le_compass_v2_off": "La bàn LE COMPASS V2"}.get(
                     self.yaw_src, "Hướng la bàn"),
                 "ctrl": MODE_NAMES.get(tel.mode, "?"), "fps": self._fps,
                 "yolo_ms": getattr(self.detector, "last_ms", 0.0), "warnings": warnings,
@@ -436,11 +444,11 @@ class RobotApp:
 
     def _yaw(self, tel, now: float):
         """Góc quay robot (độ, dương = quay trái) hoặc None nếu không có cảm biến / dữ liệu cũ."""
-        if self.yaw_src == "imu" and not self.args.no_compass:
+        if self.yaw_src in ("imu", "le_compass_v2") and not self.args.no_compass:
             fresh = (now - getattr(tel, "rx_time", 0.0)) < 1.0
             return tel.yaw if (fresh and getattr(tel, "yaw_ok", False)) else None
-        if self.yaw_src == "le_compass_v2":
-            return None                                      # chưa có giao thức -> không có góc (không tạo góc giả)
+        if self.yaw_src in ("le_compass_v2_off", "le_compass_v2"):
+            return None                                      # tắt đọc la bàn -> không có góc (không tạo góc giả)
         return self.compass.yaw_deg if self.compass is not None else None
 
     def run(self) -> None:

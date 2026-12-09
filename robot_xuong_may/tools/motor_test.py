@@ -40,7 +40,7 @@ OUT_DIR = PROJECT_DIR / cfg.LOG_DIR
 SNIFFER_NAME = "LE_SNIFFER"                     # bản chẩn đoán la bàn (firmware/le_compass_sniffer)
 SNIFFER_NOTE = ("Arduino đang chạy BẢN CHẨN ĐOÁN la bàn LE COMPASS V2 (không phải firmware robot):\n"
                 "  robot KHÔNG điều khiển được động cơ. Nạp lại firmware robot: ROBOT MENU mục 8\n"
-                "  (trước đó RÚT dây TX la bàn khỏi A4 nếu IMU_ENABLE = True).")
+                "  (LE_COMPASS_ENABLE = True: giữ nguyên dây la bàn; IMU_ENABLE = True: RÚT dây TX khỏi A4 trước).")
 
 
 def heading_sensor() -> str:
@@ -337,9 +337,23 @@ def describe_arduino(link) -> bool:
             print("  MPU6050 I2C  : " + ((f"CÓ (WHO_AM_I = 0x{who:02X})"
                                           + ("" if who == 0x68 else " – chip tương thích/nhái, vẫn dùng được"))
                                          if imu_ok else "KHÔNG THẤY – kiểm tra dây VCC 5V, GND, SDA->A4, SCL->A5"))
+    elif sensor == "le_compass_v2" and getattr(cfg, "LE_COMPASS_ENABLE", False):
+        print("  Cảm biến hướng: LE COMPASS V2 (UART 115200, firmware hỏi 'z' – la bàn trả 2 byte)")
+        print("                 TX la bàn -> 4,7k -> A4 | A5 -> 4,7k -> RX la bàn + 2×4,7k xuống GND")
+        tel = None
+        t0 = time.monotonic()
+        while time.monotonic() - t0 < 1.5:
+            tel = link.telemetry
+            if tel is not None and tel.yaw_ok:
+                break
+            time.sleep(0.05)
+        imu_ok = tel is not None and tel.yaw_ok
+        print("  Đọc la bàn   : " + (f"CÓ – góc hiện tại {tel.yaw:.1f}° (0° = hướng lúc Arduino khởi động)"
+                                     if imu_ok else
+                                     "KHÔNG ĐỌC ĐƯỢC – kiểm tra dây TX->4,7k->A4, A5->cầu phân áp->RX, +5V, GND"))
     elif sensor == "le_compass_v2":
         print("  Cảm biến hướng: LE COMPASS V2 (UART: GND, +5V, TX, RX – KHÔNG phải I2C)")
-        print("                 CHƯA hỗ trợ trong firmware (chưa có giao thức) -> robot chạy KHÔNG giữ hướng.")
+        print("                 LE_COMPASS_ENABLE = False -> firmware KHÔNG đọc la bàn, robot chạy KHÔNG giữ hướng.")
         print("                 Đo baud + khung dữ liệu: ROBOT MENU 10 -> 1 (bánh không quay).")
         if cfg.IMU_ENABLE:
             print("  !! Firmware này BẬT I2C trên A4/A5 (IMU_ENABLE = True, kiểu MPU6050 I2C):")
@@ -370,19 +384,23 @@ LE_COMPASS_IMU_NOTE = ("Lệnh 'imu' chỉ dành cho MPU-6050 TRẦN nối I2C (
 
 
 def cmd_imu(link, args):
-    """Thử con quay MPU-6050 TRẦN nối Arduino I2C (A4/A5): kiểm tra dây + chiều dấu IMU_YAW_SIGN."""
+    """Thử cảm biến góc: MPU-6050 I2C hoặc la bàn LE COMPASS V2 (A4/A5) – kiểm tra dây, chiều dấu, thang đo."""
     who = (link.info or {}).get("imu", 0)
-    if not cfg.IMU_ENABLE:
+    le = heading_sensor() == "le_compass_v2" and getattr(cfg, "LE_COMPASS_ENABLE", False)
+    if le:
+        print("La bàn LE COMPASS V2 (firmware đọc qua A4/A5).")
+    elif not cfg.IMU_ENABLE:
         raise SystemExit("IMU_ENABLE = False trong robot/config.py -> lệnh này chỉ dùng cho MPU-6050 I2C"
                          + ("\n" + LE_COMPASS_IMU_NOTE if heading_sensor() == "le_compass_v2" else ""))
-    if not who:
+    if not who and not le:
         if heading_sensor() == "le_compass_v2":
             raise SystemExit("Arduino KHÔNG thấy MPU-6050 I2C ở A4/A5.\n" + LE_COMPASS_IMU_NOTE)
         raise SystemExit("Arduino KHÔNG thấy MPU-6050. Kiểm tra: VCC->5V, GND->GND, SDA->A4, SCL->A5 "
                          "(không đảo SDA/SCL), rồi nhấn RESET trên Arduino / chạy lại lệnh này.")
-    print(f"Thấy MPU-6050: WHO_AM_I = 0x{who:02X}"
-          + ("" if who == 0x68 else "  (chip tương thích/nhái – vẫn dùng được nếu góc đo đúng)"))
-    input("Đặt robot ĐỨNG YÊN trên sàn, nhấn Enter để đo độ lệch 0 ...")
+    if not le:
+        print(f"Thấy MPU-6050: WHO_AM_I = 0x{who:02X}"
+              + ("" if who == 0x68 else "  (chip tương thích/nhái – vẫn dùng được nếu góc đo đúng)"))
+    input("Đặt robot ĐỨNG YÊN trên sàn, cạnh robot thẳng theo 1 vạch mốc, nhấn Enter để đặt góc = 0 ...")
     link.acks.clear()
     link.gyro_zero()
     t0 = time.monotonic()
@@ -390,8 +408,8 @@ def cmd_imu(link, args):
                                                   for a in link.acks):
         time.sleep(0.05)
     print("Phản hồi:", ",".join(list(link.acks)[-1]) if link.acks else "không có")
-    print(f"Trong {args.seconds:.0f} s: xoay robot bằng tay SANG TRÁI (ngược chiều kim đồng hồ, nhìn từ trên) "
-          "khoảng 90° rồi giữ yên.")
+    print(f"Trong {args.seconds:.0f} s: xoay CHẬM robot bằng tay SANG TRÁI (ngược chiều kim đồng hồ, nhìn từ trên) "
+          "ĐÚNG 90° theo vạch mốc (không nhấc robot) rồi giữ yên.")
     yaw = None
     t0 = time.monotonic()
     while time.monotonic() - t0 < args.seconds:
@@ -401,13 +419,20 @@ def cmd_imu(link, args):
         time.sleep(0.2)
     print()
     if yaw is None:
-        raise SystemExit("Không đọc được góc – kiểm tra dây I2C (lỏng / quá dài > 30 cm)")
+        raise SystemExit("Không đọc được góc – kiểm tra dây " + ("la bàn (A4/A5, +5V, GND)" if le else
+                                                                  "I2C (lỏng / quá dài > 30 cm)"))
     d = (yaw + 180.0) % 360.0 - 180.0
+    sign_name = "LE_COMPASS_YAW_SIGN" if le else "IMU_YAW_SIGN"
+    sign = getattr(cfg, sign_name, 1)
     if 45 <= d <= 135:
-        print(f"ĐÚNG: quay trái ≈ {d:.0f}° -> góc TĂNG. Giữ IMU_YAW_SIGN = {cfg.IMU_YAW_SIGN}")
+        print(f"ĐÚNG CHIỀU: quay trái 90° -> góc đo được +{d:.1f}°. Giữ {sign_name} = {sign}")
+        if le:
+            k = cfg.LE_COMPASS_DEG_PER_UNIT * 90.0 / d
+            print(f"  Thang đo: 90° thật / {d:.1f}° đo được. Nếu đã xoay ĐÚNG 90° mà lệch > 5°: sửa robot/config.py "
+                  f"LE_COMPASS_DEG_PER_UNIT = {k:.4f} (đang {cfg.LE_COMPASS_DEG_PER_UNIT}) rồi nạp lại Arduino.")
     elif -135 <= d <= -45:
-        print(f"NGƯỢC DẤU: quay trái mà góc GIẢM ({d:.0f}°). Sửa robot/config.py: IMU_YAW_SIGN = "
-              f"{-cfg.IMU_YAW_SIGN} rồi nạp lại Arduino (python flash_arduino.py)")
+        print(f"NGƯỢC DẤU: quay trái mà góc GIẢM ({d:.0f}°). Sửa robot/config.py: {sign_name} = "
+              f"{-sign} rồi nạp lại Arduino (python flash_arduino.py)")
     else:
         print(f"Góc đo được {d:.0f}° – chưa xoay đủ ~90° hoặc module gắn không nằm ngang. Thử lại.")
 

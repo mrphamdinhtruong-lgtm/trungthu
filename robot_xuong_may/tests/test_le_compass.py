@@ -207,7 +207,12 @@ def test_probe_tool_measures_saves_and_reanalyses():
         rx = list(fs.rx)
     assert r.returncode == 0, r.stdout + r.stderr
     assert "LE_SNIFFER" in r.stdout and "19200" in r.stdout and "Kiểu khung khớp ≥ 98 %: 8E1" in r.stdout
-    assert "RÚT dây TX la bàn khỏi A4" in r.stdout
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("le_probe", PROBE)
+    probe = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(probe)
+    assert probe.done_note() in r.stdout
+    assert ("GIỮ NGUYÊN dây la bàn" if cfg.LE_COMPASS_ENABLE else "RÚT dây TX la bàn khỏi A4") in r.stdout
     assert rx == ["?", "L", "M,3000"]                     # chỉ hỏi / đo – không gửi lệnh nào khác
     saved = re.search(r"Đã lưu: (\S+)", r.stdout).group(1)
     try:
@@ -258,20 +263,27 @@ def _motor_test():
     return mod
 
 
-@pytest.mark.parametrize("sensor,imu_enable,who,expect,absent,ok", [
-    ("mpu6050_i2c", True, 0x68, ["MPU6050 I2C  : CÓ (WHO_AM_I = 0x68)"], ["LE COMPASS"], True),
-    ("mpu6050_i2c", True, 0, ["KHÔNG THẤY", "SDA->A4, SCL->A5"], [], False),
-    ("le_compass_v2", True, 0, ["LE COMPASS V2", "KHÔNG phải I2C", "CHƯA hỗ trợ", "BẬT I2C trên A4/A5",
-                                "KHÔNG nối TX/RX"], ["SDA->A4"], True),
-    ("le_compass_v2", False, 0, ["LE COMPASS V2", "ROBOT MENU 10 -> 1"], ["BẬT I2C", "SDA->A4"], True),
-    ("none", True, 0, ["không dùng"], ["SDA->A4"], True),
+@pytest.mark.parametrize("sensor,imu_enable,le_enable,who,yaw_ok,expect,absent,ok", [
+    ("mpu6050_i2c", True, False, 0x68, True, ["MPU6050 I2C  : CÓ (WHO_AM_I = 0x68)"], ["LE COMPASS"], True),
+    ("mpu6050_i2c", True, False, 0, True, ["KHÔNG THẤY", "SDA->A4, SCL->A5"], [], False),
+    ("le_compass_v2", False, True, 0, True, ["LE COMPASS V2", "UART 115200", "Đọc la bàn   : CÓ – góc hiện tại 12.5°"],
+     ["SDA->A4", "KHÔNG ĐỌC"], True),
+    ("le_compass_v2", False, True, 0, False, ["LE COMPASS V2", "KHÔNG ĐỌC ĐƯỢC", "A5->cầu phân áp->RX"],
+     ["SDA->A4"], False),
+    ("le_compass_v2", True, False, 0, True, ["LE COMPASS V2", "KHÔNG phải I2C", "LE_COMPASS_ENABLE = False",
+                                             "BẬT I2C trên A4/A5", "KHÔNG nối TX/RX"], ["SDA->A4"], True),
+    ("le_compass_v2", False, False, 0, True, ["LE COMPASS V2", "ROBOT MENU 10 -> 1"], ["BẬT I2C", "SDA->A4"], True),
+    ("none", True, False, 0, True, ["không dùng"], ["SDA->A4"], True),
 ])
-def test_describe_arduino_heading_sensor(monkeypatch, capsys, sensor, imu_enable, who, expect, absent, ok):
+def test_describe_arduino_heading_sensor(monkeypatch, capsys, sensor, imu_enable, le_enable, who, yaw_ok, expect,
+                                         absent, ok):
     mt = _motor_test()
     monkeypatch.setattr(mt.cfg, "HEADING_SENSOR", sensor)
     monkeypatch.setattr(mt.cfg, "IMU_ENABLE", imu_enable)
+    monkeypatch.setattr(mt.cfg, "LE_COMPASS_ENABLE", le_enable)
     link = types.SimpleNamespace(port="/dev/ttyACM0", info={"name": "ROBOT_FW", "version": "1.1.0",
-                                                            "hash": fwconfig.config_hash(mt.cfg), "imu": who})
+                                                            "hash": fwconfig.config_hash(mt.cfg), "imu": who},
+                                 telemetry=types.SimpleNamespace(yaw=12.5, yaw_ok=yaw_ok))
     assert mt.describe_arduino(link) is ok
     out = capsys.readouterr().out
     for s in expect:
@@ -283,6 +295,8 @@ def test_describe_arduino_heading_sensor(monkeypatch, capsys, sensor, imu_enable
 def test_imu_command_points_to_le_compass_tool(monkeypatch):
     mt = _motor_test()
     monkeypatch.setattr(mt.cfg, "HEADING_SENSOR", "le_compass_v2")
+    monkeypatch.setattr(mt.cfg, "LE_COMPASS_ENABLE", False)          # firmware không đọc la bàn
+    monkeypatch.setattr(mt.cfg, "IMU_ENABLE", False)
     link = types.SimpleNamespace(info={"imu": 0})
     with pytest.raises(SystemExit, match="LE COMPASS V2") as e:
         mt.cmd_imu(link, types.SimpleNamespace(seconds=1))
@@ -318,7 +332,8 @@ def test_flash_sniffer_uses_sniffer_sketch(monkeypatch, capsys):
     assert calls["compile"][-1] == str(fa.SNIFFER_DIR) and calls["upload"] == fa.SNIFFER_DIR
     assert calls["verify"] == (None, "I,LE_SNIFFER")
     out = capsys.readouterr().out
-    assert "KHÔNG phải firmware robot" in out and "rút dây TX la bàn khỏi A4" in out
+    assert "KHÔNG phải firmware robot" in out
+    assert ("giữ nguyên dây la bàn" if fa.cfg.LE_COMPASS_ENABLE else "rút dây TX la bàn khỏi A4") in out
     assert (fa.SNIFFER_DIR / "le_compass_sniffer.ino").exists()
 
 
@@ -334,9 +349,9 @@ def test_flash_robot_firmware_warns_about_a4(monkeypatch, capsys):
 
 
 # ---------------------------------------------------------------------
-# main.py: LE COMPASS V2 chưa có giao thức -> KHÔNG dùng góc (không tạo góc giả)
+# main.py: chỉ dùng góc khi firmware thật sự đọc la bàn (không tạo góc giả)
 # ---------------------------------------------------------------------
-def test_main_does_not_use_yaw_without_le_compass_protocol():
+def test_main_uses_yaw_only_when_firmware_reads_compass():
     import time
     import main
     app = main.RobotApp.__new__(main.RobotApp)
@@ -344,13 +359,14 @@ def test_main_does_not_use_yaw_without_le_compass_protocol():
     app.compass = None
     now = time.monotonic()
     tel = types.SimpleNamespace(yaw=37.0, yaw_ok=True, rx_time=now)
-    app.yaw_src = "le_compass_v2"
-    assert app._yaw(tel, now) is None
-    app.yaw_src = "imu"
-    assert app._yaw(tel, now) == 37.0
-    assert app._yaw(tel, now + 2.0) is None                         # dữ liệu cũ > 1 s -> mất góc
-    app.yaw_src = "none"
-    assert app._yaw(tel, now) is None
+    for src in ("le_compass_v2", "imu"):                            # firmware đọc la bàn LE / MPU-6050
+        app.yaw_src = src
+        assert app._yaw(tel, now) == 37.0
+        assert app._yaw(tel, now + 2.0) is None                     # dữ liệu cũ > 1 s -> mất góc
+        assert app._yaw(types.SimpleNamespace(yaw=37.0, yaw_ok=False, rx_time=now), now) is None
+    for src in ("le_compass_v2_off", "none"):                       # LE_COMPASS_ENABLE = False / không cảm biến
+        app.yaw_src = src
+        assert app._yaw(tel, now) is None
 
 
 @posix_only

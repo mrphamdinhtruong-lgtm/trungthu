@@ -3,6 +3,10 @@
  * + con quay MPU-6050 giả trên I2C (A4/A5, địa chỉ 0x68). Dùng bởi tests/test_firmware_sim.py.
  *   hil robot_firmware.elf          -> có MPU-6050
  *   hil robot_firmware.elf --no-imu -> KHÔNG gắn MPU (firmware phải vẫn chạy bình thường)
+ *   hil robot_firmware.elf --le-compass -> LA BÀN GIẢ LE COMPASS V2 (UART hỏi 'z' trên A5 – đáp 2 byte trên A4,
+ *        đúng như đo trên mạch thật: 115200 8N1, trả sau ~8 µs, 1/5 số lần bận trả sau 300 µs, giá trị cộng dồn
+ *        16 bit tăng khi quay trái) + lỗi giả: 1 lần trả rác, la bàn tự đổi mốc, 0,6 s không trả lời.
+ *        In thêm: "CMP z=.. rep=.. busy=.. fe=.. jit=.." và "CLI_MAX us" (đoạn khóa ngắt dài nhất).
  * In: "t -> lệnh" (Pi gửi), "t <- dòng" (Arduino trả), "[động cơ vật lý RPM ...]", "OFFSET x". */
 #include <stdio.h>
 #include <stdlib.h>
@@ -66,6 +70,31 @@ static void mpu_hook(struct avr_irq_t *irq, uint32_t value, void *param) {
 }
 static const char *mpu_names[2] = { "mpu.in", "mpu.out" };
 
+/* ---------------- La bàn LE COMPASS V2 giả (UART hỏi – đáp) ---------------- */
+typedef struct { uint64_t cyc; uint8_t lvl; } edge_t;
+static edge_t cedges[4096]; static size_t cn = 0, ci_ = 0; static int clvl = 1;
+static void cpush(uint64_t cyc, uint8_t lvl) {
+  if (lvl == clvl) return;
+  if (cn >= 4096) { memmove(cedges, cedges + ci_, (cn - ci_) * sizeof(edge_t)); cn -= ci_; ci_ = 0; }
+  if (cn < 4096) { cedges[cn].cyc = cyc; cedges[cn].lvl = lvl; cn++; clvl = lvl; }
+}
+static void csend(double *t, uint8_t v, double bit) {
+  int bits[10]; bits[0] = 0;
+  for (int k = 0; k < 8; k++) bits[1 + k] = (v >> k) & 1;
+  bits[9] = 1;
+  for (int k = 0; k < 10; k++) { cpush((uint64_t)(*t + 0.5), (uint8_t)bits[k]); *t += bit; }
+}
+static double cmp_yaw_true(double t) {           /* góc thật (độ, dương = quay trái) */
+  if (t < 1.0) return 0.0;
+  if (t < 2.0) return 30.0 * (t - 1.0);           /* quay trái 30 °/s trong 1 s */
+  return 30.0;
+}
+static uint16_t cmp_raw(double t) {               /* giá trị la bàn: 0,1°/đơn vị, cộng dồn, tràn 16 bit */
+  double v = 32500.0 + 10.0 * cmp_yaw_true(t);    /* 32500 + 300 -> vượt 32767 -> tràn sang số âm */
+  if (t >= 3.0) v -= 20000.0;                     /* la bàn tự đổi mốc (vd khởi động lại) lúc 3.0 s */
+  return (uint16_t)(int32_t)lround(v);
+}
+
 int main(int argc, char **argv) {
   elf_firmware_t f; memset(&f, 0, sizeof f);
   if (elf_read_firmware(argv[1], &f)) { printf("không đọc được ELF\n"); return 1; }
@@ -80,7 +109,13 @@ int main(int argc, char **argv) {
                         avr_io_getirq(avr, AVR_IOCTL_IOPORT_GETIRQ('C'), 2), avr_io_getirq(avr, AVR_IOCTL_IOPORT_GETIRQ('C'), 3) };
   int encv[4] = {1,1,1,1}; double phase[4] = {0}, rpm[4] = {0};
   for (int i = 0; i < 4; i++) avr_raise_irq(enc[i], 1);
-  int with_imu = !(argc > 2 && strcmp(argv[2], "--no-imu") == 0);
+  int le_cmp = (argc > 2 && strcmp(argv[2], "--le-compass") == 0);
+  int with_imu = !(argc > 2 && (strcmp(argv[2], "--no-imu") == 0 || le_cmp));
+  avr_irq_t *a4 = avr_io_getirq(avr, AVR_IOCTL_IOPORT_GETIRQ('C'), 4);
+  if (le_cmp) {
+    avr_raise_irq(a4, 1);
+    avr_raise_irq(avr_io_getirq(avr, AVR_IOCTL_IOPORT_GETIRQ('D'), 0), 1);   /* RX từ Pi: mức nghỉ 1 */
+  }
   if (with_imu) {
     mpu_irq = avr_alloc_irq(&avr->irq_pool, 0, 2, mpu_names);
     avr_irq_register_notify(mpu_irq + TWI_IRQ_OUTPUT, mpu_hook, NULL);
@@ -102,16 +137,69 @@ int main(int argc, char **argv) {
   add(4.10, "E,1"); add(4.70, "E,0"); add(4.75, "S"); add(4.80, "X,bad"); add(4.85, "W,1,2");
   add(5.30, "G");                                   /* đo lại con quay khi đứng yên -> góc về 0 */
   double T_END = 6.2 + T0;
+  if (le_cmp) {                                     /* chạy nhanh 100 RPM để đo số xung encoder bị mất */
+    for (double t = 6.30; t < 7.40; t += 0.05) { snprintf(wbuf[k], 32, "W,100,100,100,100"); add(t, wbuf[k++]); }
+    T_END = 7.40;
+  }
   for (int i = 1; i < ncmd; i++)                 /* sắp xếp lệnh theo thời gian */
     for (int j = i; j > 0 && cmds[j].t < cmds[j - 1].t; j--) { cmd_t tmp = cmds[j]; cmds[j] = cmds[j - 1]; cmds[j - 1] = tmp; }
 
   int ci = 0, cj = 0; double next_char = 0;
+  /* la bàn giả: bộ nhận UART trên A5 */
+  const double cbit = 16e6 / 115200.0;
+  int a5_prev = 1, rx_on = 0, rx_k = 0, rx_v = 0; uint64_t rx_t0 = 0; double jit = 0;
+  int n_z = 0, n_rep = 0, n_busy = 0, n_fe = 0, drive = 1, garbage_done = 0;
+  uint64_t cli_start = 0, cli_max = 0; int cli_on = 0;
+  long enc_edges = 0, enc_lost = 0; int enc_in_cli[4] = {0, 0, 0, 0};   /* cạnh encoder rơi vào lúc khóa ngắt */
   /* thanh ghi: OCR0A 0x47 (D6) OCR0B 0x48 (D5) OCR1AL 0x88 (D9) OCR1BL 0x8A (D10); TCCR0A 0x44, TCCR1A 0x80 */
   /* PORTB 0x25 PORTC 0x28 PORTD 0x2B */
   while (now() < T_END) {
     avr_run(avr);
     double t = now();
     if (avr->state == cpu_Done || avr->state == cpu_Crashed) { printf("CPU dừng/crash ở %.3f\n", t); return 2; }
+    if (le_cmp) {
+      uint64_t c = avr->cycle;
+      /* đoạn khóa ngắt dài nhất (sau khởi động) */
+      if (!avr->sreg[S_I]) { if (!cli_on) { cli_on = 1; cli_start = c; } }
+      else if (cli_on) {
+        cli_on = 0; if (t > 0.2 && c - cli_start > cli_max) cli_max = c - cli_start;
+        for (int i = 0; i < 4; i++) {               /* INT0/INT1 chốt 1 cờ; PCINT so mức: chẵn lần = mất hết */
+          int n = enc_in_cli[i];
+          if (n > 0) enc_lost += (i < 2) ? (n - 1) : ((n % 2) ? n - 1 : n);
+          enc_in_cli[i] = 0;
+        }
+      }
+      while (ci_ < cn && cedges[ci_].cyc <= c) { drive = cedges[ci_].lvl; avr_raise_irq(a4, drive); ci_++; }
+      if (((avr->data[0x26] >> 4) & 1) != drive) avr_raise_irq(a4, drive);   /* pull-up ghi đè mức đang lái */
+      uint8_t *dd = avr->data;
+      int a5 = (dd[0x27] & 0x20) ? ((dd[0x28] >> 5) & 1) : 0;   /* A5 chưa là ngõ ra -> cầu chia áp kéo về 0 */
+      if (a5 != a5_prev) {
+        if (rx_on) { double kk = (double)(c - rx_t0) / cbit; double e = fabs(kk - floor(kk + 0.5)); if (e > jit) jit = e; }
+        if (!rx_on && a5 == 0) { rx_on = 1; rx_t0 = c; rx_k = 0; rx_v = 0; }
+        a5_prev = a5;
+      }
+      if (rx_on) {
+        double pos = (double)(c - rx_t0) / cbit;
+        if (rx_k < 8 && pos >= 1.5 + rx_k) { rx_v |= a5 << rx_k; rx_k++; }
+        else if (rx_k == 8 && pos >= 9.5) {
+          rx_on = 0;
+          if (!a5) { if (t > 0.05) n_fe++; }
+          else if (rx_v == 0x7A) {
+            n_z++;
+            int silent = (t >= 4.0 && t < 4.6);              /* rút dây / la bàn treo 0,6 s */
+            if (!silent) {
+              int busy = (n_z % 5 == 0);
+              double tt = (double)c + (busy ? 300.0 : 8.0) * 16.0;
+              uint16_t v = cmp_raw(t);
+              if (!garbage_done && t >= 2.5) { v ^= 0x4000; garbage_done = 1; }   /* 1 lần trả rác */
+              csend(&tt, (uint8_t)(v >> 8), cbit); csend(&tt, (uint8_t)(v & 0xFF), cbit);
+              cpush((uint64_t)(tt + 0.5), 1);
+              n_rep++; n_busy += busy;
+            }
+          }
+        }
+      }
+    }
     /* gửi ký tự lệnh: 1 ký tự / 100 µs */
     if (ci < ncmd && t >= cmds[ci].t && t >= next_char) {
       const char *s = cmds[ci].s; int L = strlen(s);
@@ -140,10 +228,15 @@ int main(int argc, char **argv) {
       double drive = (fabs(u) < 0.11) ? 0.0 : 105.0 * (u - copysign(0.11, u)) / 0.89;   /* vùng chết ~28/255 */
       rpm[i] += dt / 0.10 * (drive - rpm[i]);                    /* quán tính 0.1 s */
       phase[i] += fabs(rpm[i]) / 60.0 * 1980.0 * dt;             /* số cạnh encoder (CHANGE) */
-      while (phase[i] >= 1.0) { phase[i] -= 1.0; encv[i] ^= 1; avr_raise_irq(enc[i], encv[i]); }
+      while (phase[i] >= 1.0) {
+        phase[i] -= 1.0; encv[i] ^= 1; avr_raise_irq(enc[i], encv[i]);
+        if (le_cmp) { enc_edges++; if (cli_on) enc_in_cli[i]++; }
+      }
     }
     static double lastp = 0;
     if (t - lastp >= 0.25) { lastp = t; printf("%.3f    [động cơ vật lý RPM: %.1f %.1f %.1f %.1f]\n", t, rpm[0], rpm[1], rpm[2], rpm[3]); }
   }
+  if (le_cmp) printf("CMP z=%d rep=%d busy=%d fe=%d jit=%.3f\nCLI_MAX %.1f\nENC edges=%ld lost=%ld\n",
+                     n_z, n_rep, n_busy, n_fe, jit, (double)cli_max / 16.0, enc_edges, enc_lost);
   return 0;
 }

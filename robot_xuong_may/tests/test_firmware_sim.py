@@ -4,7 +4,8 @@ FIRMWARE ARDUINO CHẠY TRÊN CHIP ATmega328P MÔ PHỎNG (simavr) – kiểm tr
 
 1. Biên dịch firmware/robot_firmware với Arduino AVR core THẬT (cờ biên dịch giống arduino-cli, board UNO)
 2. Nạp file .elf vào ATmega328P ảo, mô hình 4 động cơ đọc PWM + chân chiều quay, tạo xung encoder,
-   con quay MPU-6050 giả trên I2C (A4/A5) – chạy 2 lần: CÓ và KHÔNG gắn MPU-6050
+   con quay MPU-6050 giả trên I2C (A4/A5) – chạy 2 lần: CÓ và KHÔNG gắn MPU-6050 (firmware biên dịch với
+   IMU_ENABLE = True), và 1 lần với LA BÀN LE COMPASS V2 giả (UART hỏi – đáp, đúng cấu hình đang giao).
 3. Gửi lệnh qua UART như Raspberry Pi: ?, W, D, P, Q, E, S, G, lệnh sai
 Cần (Linux): apt install gcc-avr avr-libc arduino-core-avr simavr libsimavr-dev libelf-dev
 Thiếu công cụ -> bỏ qua (skip).
@@ -12,6 +13,7 @@ Thiếu công cụ -> bỏ qua (skip).
 import re
 import shutil
 import subprocess
+import types
 from pathlib import Path
 
 import pytest
@@ -34,8 +36,28 @@ def _need():
         pytest.skip("thiếu simavr (apt install simavr libsimavr-dev libelf-dev)")
 
 
-def build_firmware(out: Path) -> Path:
-    return build_sketch(out, fwconfig.FIRMWARE_DIR / "robot_firmware.ino", wire=True)
+def variant(**over):
+    """Bản sao cấu hình robot/config.py với vài mục đổi (để thử các kiểu đấu A4/A5)."""
+    ns = types.SimpleNamespace(**{k: getattr(config, k) for k in dir(config) if k.isupper()})
+    for k, v in over.items():
+        setattr(ns, k, v)
+    return ns
+
+
+IMU_CFG = dict(IMU_ENABLE=True, LE_COMPASS_ENABLE=False)
+
+
+def build_firmware(out: Path, cfg=None) -> Path:
+    """cfg = None: biên dịch đúng thư mục firmware (config_gen.h đang giao). Có cfg: chép sketch ra `out`
+    và sinh config_gen.h riêng cho cấu hình đó."""
+    if cfg is None:
+        return build_sketch(out, fwconfig.FIRMWARE_DIR / "robot_firmware.ino", wire=True)
+    src = out / "robot_firmware"
+    src.mkdir(exist_ok=True)
+    for name in fwconfig.FIRMWARE_SOURCES:
+        shutil.copy(fwconfig.FIRMWARE_DIR / name, src / name)
+    (src / "config_gen.h").write_text(fwconfig.generate_header(cfg)[0], encoding="utf-8")
+    return build_sketch(out, src / "robot_firmware.ino", wire=True)
 
 
 def build_sketch(out: Path, ino: Path, wire: bool = True) -> Path:
@@ -73,40 +95,72 @@ def build_sketch(out: Path, ino: Path, wire: bool = True) -> Path:
     return elf
 
 
-@pytest.fixture(scope="module")
-def built(tmp_path_factory):
-    _need()
-    out = tmp_path_factory.mktemp("fw")
-    assert config.IMU_ENABLE, "kiểm thử này cần IMU_ENABLE = True (cấu hình giao cho người dùng)"
+def test_delivered_header_matches_config():
+    """config_gen.h trong thư mục firmware phải khớp robot/config.py (flash_arduino.py tự sinh lại)."""
     assert fwconfig.HEADER_PATH.read_text(encoding="utf-8") == fwconfig.generate_header(config)[0], \
         "config_gen.h cũ – chạy flash_arduino.py --compile-only hoặc fwconfig.write_header"
-    elf = build_firmware(out)
+
+
+def _build(out: Path, cfg):
+    elf = build_firmware(out, cfg)
     size = subprocess.run(["avr-size", "-C", "--mcu=atmega328p", str(elf)], capture_output=True, text=True).stdout
     prog = int(re.search(r"Program:\s+(\d+)", size).group(1))
     data = int(re.search(r"Data:\s+(\d+)", size).group(1))
     exe = out / "hil"
     subprocess.run(["gcc", "-O2", "-o", str(exe), str(HIL), "-lsimavr", "-lelf", "-lm"], check=True, capture_output=True)
-    return exe, elf, prog, data
+    return exe, elf, prog, data, (cfg if cfg is not None else config)
+
+
+@pytest.fixture(scope="module")
+def built(tmp_path_factory):
+    """Firmware kiểu MPU-6050 I2C (IMU_ENABLE = True) – để thử nhánh con quay."""
+    _need()
+    return _build(tmp_path_factory.mktemp("fw"), variant(**IMU_CFG))
+
+
+@pytest.fixture(scope="module")
+def built_cmp(tmp_path_factory):
+    """Firmware ĐÚNG cấu hình đang giao (la bàn LE COMPASS V2 trên A4/A5)."""
+    _need()
+    assert config.LE_COMPASS_ENABLE and not config.IMU_ENABLE, "cấu hình giao: LE_COMPASS_ENABLE = True"
+    test_delivered_header_matches_config()
+    return _build(tmp_path_factory.mktemp("fwc"), None)
 
 
 class Log(str):
     """Nhật ký chạy + độ lệch thời gian (firmware đo con quay ~0.7 s lúc khởi động)."""
     offset = 0.0
+    kind = "co_mpu6050"
+    cfg = None
 
 
 def _run(built, *extra):
-    exe, elf, _, _ = built
+    exe, elf, _, _, cfg = built
     r = subprocess.run([str(exe), str(elf), *extra], capture_output=True, text=True, timeout=600)
     assert r.returncode == 0, r.stdout[-2000:]
     log = Log(r.stdout)
     log.offset = float(re.search(r"^OFFSET ([\d.]+)", r.stdout, re.M).group(1))
+    log.cfg = cfg
     return log
 
 
-@pytest.fixture(scope="module", params=["co_mpu6050", "khong_mpu6050"])
-def run_log(built, request):
-    log = _run(built) if request.param == "co_mpu6050" else _run(built, "--no-imu")
-    return log, built[2], built[3]
+@pytest.fixture(scope="module")
+def cmp_log(built_cmp):
+    log = _run(built_cmp, "--le-compass")
+    log.kind = "le_compass"
+    return log
+
+
+@pytest.fixture(scope="module", params=["co_mpu6050", "khong_mpu6050", "le_compass"])
+def run_log(request):
+    if request.param == "le_compass":
+        b = request.getfixturevalue("built_cmp")
+        log = request.getfixturevalue("cmp_log")
+    else:
+        b = request.getfixturevalue("built")
+        log = _run(b) if request.param == "co_mpu6050" else _run(b, "--no-imu")
+        log.kind = request.param
+    return log, b[2], b[3]
 
 
 @pytest.fixture(scope="module")
@@ -138,7 +192,7 @@ def test_boot_info_and_config_hash(run_log):
     first = re.search(r"^([\d.]+) <- (I,ROBOT_FW,[^\n]*)$", log, re.M)
     assert first and float(first.group(1)) < 0.1 + log.offset
     f = first.group(2).split(",")
-    assert f[3] == fwconfig.config_hash(config)
+    assert f[3] == fwconfig.config_hash(log.cfg)
     assert int(f[6]) == (0x68 if log.offset else 0)          # WHO_AM_I của MPU-6050 (0 = không gắn)
 
 
@@ -204,8 +258,66 @@ def test_no_imu_flags_and_g_error(run_log):
     """Không gắn MPU-6050: khởi động ngay, cờ bit3 = 0, lệnh G báo lỗi; các kiểm thử tốc độ / mất lệnh /
     dừng khẩn ở trên cũng chạy với kịch bản 'khong_mpu6050' -> điều khiển bánh vẫn bình thường."""
     log = run_log[0]
-    if log.offset:
-        pytest.skip("kịch bản có MPU-6050")
+    if log.kind != "khong_mpu6050":
+        pytest.skip("kịch bản có cảm biến góc")
     rows = telemetry(log, 0.4, 2.3)
     assert rows and all(not (full & 8) for *_, full, _ in rows)
     assert "<- A,ERR,G_IMU" in log
+
+
+# ---------------------------------------------------------------------
+#  LA BÀN LE COMPASS V2 (UART hỏi 'z' – đáp 2 byte, A5 -> RX la bàn, TX la bàn -> A4)
+#  La bàn giả mô phỏng đúng số đo thật 09/12/2026: 115200 8N1, trả sau ~8 µs, 1/5 lần bận (300 µs),
+#  giá trị 16 bit cộng dồn 0,1°/đơn vị, TĂNG khi quay trái.
+# ---------------------------------------------------------------------
+def _cmp_stats(log):
+    m = re.search(r"^CMP z=(\d+) rep=(\d+) busy=(\d+) fe=(\d+) jit=([\d.]+)$", log, re.M)
+    cli = float(re.search(r"^CLI_MAX ([\d.]+)$", log, re.M).group(1))
+    e = re.search(r"^ENC edges=(\d+) lost=(\d+)$", log, re.M)
+    return (int(m.group(1)), int(m.group(2)), int(m.group(3)), int(m.group(4)), float(m.group(5)), cli,
+            int(e.group(1)), int(e.group(2)))
+
+
+def _yaws(log, t0, t1):
+    return [(full, y) for *_, full, y in telemetry(log, t0, t1)]
+
+
+def test_le_compass_yaw_follows_rotation_across_16bit_wrap(cmp_log):
+    """Quay trái 30 °/s trong 1 s (1.0–2.0 s), giá trị la bàn đi từ 32500 qua 32767 (tràn 16 bit) -> +30,0°."""
+    before = _yaws(cmp_log, 0.40, 0.95)
+    after = _yaws(cmp_log, 2.10, 2.45)
+    assert before and after
+    assert all(full & 8 for full, _ in before + after)
+    assert all(abs(y) < 0.05 or abs(y - 360) < 0.05 for _, y in before)
+    assert all(29.7 <= y <= 30.3 for _, y in after), after
+
+
+def test_le_compass_rejects_garbage_and_resyncs_after_jump(cmp_log):
+    """2.5 s: 1 lần trả rác (đảo bit 14) -> bỏ; 3.0 s: la bàn tự đổi mốc (-2000°) -> lấy mốc mới, góc KHÔNG nhảy."""
+    rows = _yaws(cmp_log, 2.50, 3.95)
+    assert rows and all(29.7 <= y <= 30.3 for _, y in rows), rows
+
+
+def test_le_compass_silence_clears_flag_then_recovers(cmp_log):
+    """4.0–4.6 s la bàn không trả lời -> sau 0,3 s cờ góc hợp lệ = 0, có lại thì đọc tiếp, góc giữ nguyên."""
+    lost = _yaws(cmp_log, 4.35, 4.58)
+    back = _yaws(cmp_log, 4.75, 5.25)
+    assert lost and all(not (full & 8) for full, _ in lost)
+    assert back and all(full & 8 and 29.7 <= y <= 30.3 for full, y in back), back
+
+
+def test_le_compass_g_sets_zero(cmp_log):
+    assert "<- A,OK,G" in cmp_log
+    rows = _yaws(cmp_log, 5.40, 6.20)
+    assert rows and all(full & 8 and (abs(y) < 0.05 or abs(y - 360) < 0.05) for full, y in rows), rows
+
+
+def test_le_compass_timing_and_encoder_safety(cmp_log):
+    """Hỏi ~50 lần/s, phát 'z' đúng khung, khóa ngắt < 0,3 ms, KHÔNG mất xung encoder kể cả lúc 100 RPM."""
+    z, rep, busy, fe, jit, cli, edges, lost = _cmp_stats(cmp_log)
+    assert z >= 340 and fe == 0 and jit < 0.15
+    assert busy >= z // 6                                   # có lần la bàn bận -> firmware bỏ, không treo
+    assert cli < 300.0, cli
+    assert edges > 20000 and lost <= edges * 0.002, (edges, lost)
+    rows = telemetry(cmp_log, 7.05, 7.40)                   # W,100 từ 6.30 s
+    assert rows and all(94 <= abs(v) <= 106 for _, rpm, _, _, _, _ in rows for v in rpm), rows[-1]

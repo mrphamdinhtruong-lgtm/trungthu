@@ -207,6 +207,9 @@ def main() -> int:
         if cfg.IMU_ENABLE:
             info("CHÚ Ý: firmware robot dùng I2C trên A4/A5 (IMU_ENABLE = True, MPU-6050 kiểu I2C). "
                  "KHÔNG để dây TX của la bàn LE COMPASS V2 ở A4 khi chạy firmware này.")
+        elif getattr(cfg, "LE_COMPASS_ENABLE", False):
+            info("Firmware robot ĐỌC LA BÀN LE COMPASS V2: A4 <- 4,7k <- TX la bàn, A5 -> cầu phân áp -> RX la bàn "
+                 "(giữ nguyên dây la bàn).")
 
     # 2) arduino-cli
     cli = find_cli(args.cli)
@@ -250,8 +253,11 @@ def main() -> int:
     if not args.no_verify and not verify(port, digest, ident):
         return 4
     if args.sniffer:
+        keep = getattr(cfg, "LE_COMPASS_ENABLE", False)
         info("Arduino đang chạy BẢN CHẨN ĐOÁN (robot KHÔNG chạy được). Đo: python tools/le_compass_probe.py\n"
-             "        Xong việc: rút dây TX la bàn khỏi A4, nạp lại firmware robot: python flash_arduino.py")
+             + ("        Xong việc: nạp lại firmware robot (giữ nguyên dây la bàn): python flash_arduino.py"
+                if keep else
+                "        Xong việc: rút dây TX la bàn khỏi A4, nạp lại firmware robot: python flash_arduino.py"))
     return 0
 
 
