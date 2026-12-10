@@ -7,6 +7,7 @@ CÔNG CỤ THỬ ĐỘNG CƠ / CON QUAY / NHẬN DẠNG / CHỈNH SAC-DOB
   python tools/motor_test.py dir                 # quay lần lượt từng bánh -> kiểm tra chiều quay & encoder
   python tools/motor_test.py count --turns 10    # quay tay bánh 10 vòng -> kiểm tra GEAR_RATIO
   python tools/motor_test.py live                # quay tay / lay dây: số vòng 4 bánh + nguồn Pi mỗi 2 s (tìm encoder chập chờn)
+  python tools/motor_test.py enc                 # CẤP ĐIỆN động cơ (kê robot lên): chạy vòng hở từng bánh, đọc encoder cả 4 bánh
   python tools/motor_test.py pattern             # tiến/lùi/ngang/quay -> kiểm tra lắp con lăn mecanum
   python tools/motor_test.py ident               # đo vùng chết PWM + nhận dạng Kn, tau_n (kê bánh lên)
   python tools/motor_test.py step --modes 0 1 2  # đáp ứng bậc thang PI / SAC / SAC+DOB -> CSV + đồ thị
@@ -163,6 +164,78 @@ def cmd_live(link, args):
     for i in range(4):
         verdict = "CÓ xung" if revs[i] >= 0.3 else "KHÔNG có xung (hoặc chưa quay bánh này)"
         print(f"  {WHEELS[i]}: {revs[i]:.2f} vòng -> {verdict}")
+
+
+def _enc_verdict(rpm: float, driven: bool) -> str:
+    a = abs(rpm)
+    if driven:
+        if a < 3:
+            return "KHÔNG có xung (nếu bánh có quay: encoder mất nguồn / dây vàng hở)"
+        if a > 150:
+            return "XUNG GIẢ (quá nhanh – encoder nhiễu / thiếu nguồn)"
+        return "ĐẠT"
+    return "ĐẠT (đứng yên)" if a < 3 else "SAI: bánh không chạy mà báo tốc độ (nhiễu / đấu chéo)"
+
+
+def cmd_enc(link, args):
+    """CẤP ĐIỆN động cơ, robot kê lên: lần lượt chạy VÒNG HỞ từng bánh (duty cố định) rồi đọc tốc độ encoder
+    của cả 4 bánh. Suốt bài luôn gửi lệnh vòng hở (bánh không thử = duty 0) -> bánh có encoder nhiễu KHÔNG tự
+    quay theo bộ điều khiển. Kết thúc: phanh khẩn E,1 (tự xóa khi mở cổng lần sau vì Arduino khởi động lại)."""
+    import threading
+    duty = max(0.1, min(0.6, args.duty))
+    cur = [0.0] * 4
+    stop_ev = threading.Event()
+
+    def keep_alive():
+        while not stop_ev.is_set():
+            link.send_open_loop(list(cur))
+            time.sleep(0.04)
+
+    def measure(seconds):
+        samples = []
+        t0 = time.monotonic()
+        while time.monotonic() - t0 < seconds:
+            if time.monotonic() - t0 > 0.8:                 # bỏ 0,8 s đầu (đang tăng tốc)
+                samples.append(list(link.telemetry.rpm))
+            time.sleep(0.04)
+        if not samples:
+            return [0.0] * 4
+        return [sum(s[k] for s in samples) / len(samples) for k in range(4)]
+
+    th = threading.Thread(target=keep_alive, daemon=True)
+    th.start()
+    rows = []
+    try:
+        print("Robot phải KÊ LÊN, 4 bánh không chạm sàn. Tay đặt sẵn ở công tắc động cơ.")
+        input(f">> BẬT công tắc động cơ bây giờ rồi nhấn Enter (mỗi bánh chạy duty {duty:.0%} trong {args.seconds:.0f} s)...")
+        still = measure(1.5)
+        print("Đứng yên (duty 0):  " + "  ".join(f"{WHEELS[k]} {still[k]:+6.1f}" for k in range(4)) + " RPM")
+        for k in range(4):
+            if abs(still[k]) >= 3:
+                print(f"  !! {WHEELS[k]} báo tốc độ khi đứng yên -> encoder nhiễu")
+        for i in range(4):
+            print(f"-> Chạy bánh {WHEELS[i]} ...", flush=True)
+            cur[:] = [duty if k == i else 0.0 for k in range(4)]
+            avg = measure(args.seconds)
+            cur[:] = [0.0] * 4
+            rows.append((i, avg))
+            print("   tốc độ đo:  " + "  ".join(f"{WHEELS[k]} {avg[k]:+6.1f}" for k in range(4)) + " RPM")
+            time.sleep(1.0)                                  # chờ bánh dừng hẳn
+    finally:
+        cur[:] = [0.0] * 4
+        stop_ev.set()
+        th.join()
+        link.estop(True)                                     # phanh giữ cả 4 bánh
+        time.sleep(0.1)
+    print("\nKẾT QUẢ (bánh đang chạy phải có tốc độ hợp lý, 3 bánh còn lại ~0):")
+    for i, avg in rows:
+        others = [WHEELS[k] for k in range(4) if k != i and abs(avg[k]) >= 3]
+        line = f"  {WHEELS[i]}: {avg[i]:+6.1f} RPM -> {_enc_verdict(avg[i], True)}"
+        if others:
+            line += f" | bánh khác cũng báo tốc độ: {', '.join(others)} (nhiễu / đấu chéo encoder)"
+        print(line)
+    print(f"Nguồn Pi: {pi_power_state()}")
+    print("Đã PHANH 4 bánh. TẮT công tắc động cơ. Nhìn lại: bánh nào KHÔNG quay khi tới lượt -> kiểm tra dây động cơ / L298N.")
 
 
 def cmd_count(link, args):
@@ -489,6 +562,7 @@ def main():
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("dir"); p.add_argument("--duty", type=float, default=0.3)
     p = sub.add_parser("count"); p.add_argument("--wheel", type=int, default=0); p.add_argument("--turns", type=int, default=10)
+    p = sub.add_parser("enc"); p.add_argument("--duty", type=float, default=0.3); p.add_argument("--seconds", type=float, default=2.0)
     p = sub.add_parser("live"); p.add_argument("--seconds", type=float, default=60.0); p.add_argument("--every", type=float, default=2.0)
     p = sub.add_parser("pattern"); p.add_argument("--speed", type=float, default=0.15)
     p = sub.add_parser("ident"); p.add_argument("--duty", type=float, default=0.5); p.add_argument("--on-floor", action="store_true")
@@ -504,7 +578,7 @@ def main():
 
     link = connect(args.port, allow_sniffer=(args.cmd == "params"))
     try:
-        {"dir": cmd_dir, "count": cmd_count, "live": cmd_live, "pattern": cmd_pattern, "ident": cmd_ident,
+        {"dir": cmd_dir, "count": cmd_count, "live": cmd_live, "enc": cmd_enc, "pattern": cmd_pattern, "ident": cmd_ident,
          "step": cmd_step, "tune": cmd_tune, "params": cmd_params, "imu": cmd_imu}[args.cmd](link, args)
     except KeyboardInterrupt:
         print("\nDừng.")

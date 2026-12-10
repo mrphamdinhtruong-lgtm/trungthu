@@ -48,3 +48,26 @@ def test_live_counts_all_wheels_without_driving_motors():
     for w in ("FL", "FR", "RL", "RR"):
         assert f"  {w}: 0.00 vòng -> KHÔNG có xung" in r.stdout, r.stdout
     assert not any(line.startswith(("W,", "O,")) for line in fa.rx_lines)   # không quay động cơ
+
+
+def test_enc_runs_each_wheel_open_loop_and_brakes():
+    """motor_test enc (cấp điện động cơ): chỉ lệnh VÒNG HỞ (không W), từng bánh một, kết thúc phanh E,1."""
+    import subprocess
+    from robot.fake_arduino import FakeArduino
+    fa = FakeArduino(cfg, fwconfig.config_hash(cfg)).start()
+    try:
+        r = subprocess.run([sys.executable, str(ROOT / "tools" / "motor_test.py"), "--port", fa.port, "enc",
+                            "--seconds", "1.2"], input="\n", capture_output=True, encoding="utf-8",
+                           errors="replace", cwd=ROOT, timeout=90, env=dict(os.environ, PYTHONIOENCODING="utf-8"))
+    finally:
+        fa.stop()
+    assert r.returncode == 0, r.stderr[-800:]
+    for w in ("FL", "FR", "RL", "RR"):                     # Arduino giả: duty 0,3 -> ~33 RPM, bánh khác 0
+        assert f"  {w}:  +" in r.stdout and "ĐẠT" in r.stdout, r.stdout
+    assert "bánh khác cũng báo" not in r.stdout
+    assert not any(line.startswith("W,") for line in fa.rx_lines)          # không chạy vòng kín
+    duties = [line for line in fa.rx_lines if line.startswith("O,")]
+    assert any(line.startswith("O,0.300,0.000,0.000,0.000") for line in duties)
+    assert any(line.startswith("O,0.000,0.000,0.000,0.300") for line in duties)
+    assert not any(line.count("0.300") > 1 for line in duties)              # luôn chỉ 1 bánh chạy
+    assert "E,1" in fa.rx_lines
