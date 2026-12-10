@@ -64,13 +64,20 @@ def connect(port=None, allow_sniffer: bool = False) -> SerialLink:
     return link
 
 
-def pi_power_state() -> str:
-    """Trạng thái nguồn Pi ngắn gọn cho lệnh live: 'ổn định' / 'THIẾU ĐIỆN' / 'đã từng thiếu' / '?'."""
+def _throttled_value():
+    """Giá trị vcgencmd get_throttled của Pi (int), None nếu không đọc được (không phải Raspberry Pi)."""
     import subprocess
     try:
         out = subprocess.run(["vcgencmd", "get_throttled"], capture_output=True, text=True, timeout=3).stdout
-        val = int(out.strip().split("=")[1], 16)
+        return int(out.strip().split("=")[1], 16)
     except Exception:
+        return None
+
+
+def pi_power_state() -> str:
+    """Trạng thái nguồn Pi ngắn gọn cho lệnh live: 'ổn định' / 'THIẾU ĐIỆN' / 'đã từng thiếu' / '?'."""
+    val = _throttled_value()
+    if val is None:
         return "?"
     if val & 0x1:
         return "THIẾU ĐIỆN"
@@ -183,8 +190,24 @@ def cmd_enc(link, args):
     quay theo bộ điều khiển. Kết thúc: phanh khẩn E,1 (tự xóa khi mở cổng lần sau vì Arduino khởi động lại)."""
     import threading
     duty = max(0.1, min(0.6, args.duty))
+    duty_all = max(0.0, min(0.6, args.duty_all))
     cur = [0.0] * 4
     stop_ev = threading.Event()
+    stage = ["đứng yên"]                                   # lượt đang chạy (để ghi nguồn Pi theo lượt)
+    power = {}                                             # lượt -> [số lần đo, số lần THIẾU ĐIỆN]
+    power_ok = [True]                                      # False: không đọc được vcgencmd
+
+    def power_monitor():                                   # đo nguồn Pi mỗi 0,25 s suốt bài thử
+        while not stop_ev.is_set():
+            v = _throttled_value()
+            if v is None:
+                power_ok[0] = False
+                return
+            rec = power.setdefault(stage[0], [0, 0])
+            rec[0] += 1
+            if v & 0x1:                                    # bit 0: Pi đang thiếu điện NGAY LÚC ĐO
+                rec[1] += 1
+            time.sleep(0.25)
 
     def keep_alive():
         while not stop_ev.is_set():
@@ -204,10 +227,14 @@ def cmd_enc(link, args):
 
     th = threading.Thread(target=keep_alive, daemon=True)
     th.start()
+    pm = threading.Thread(target=power_monitor, daemon=True)
     rows = []
+    all_avg = None
     try:
         print("Robot phải KÊ LÊN, 4 bánh không chạm sàn. Tay đặt sẵn ở công tắc động cơ.")
         input(f">> BẬT công tắc động cơ bây giờ rồi nhấn Enter (mỗi bánh chạy duty {duty:.0%} trong {args.seconds:.0f} s)...")
+        pm.start()
+        print("(Nhìn từng lượt: bánh nào quay thật, quay TIẾN hay LÙI)")
         still = measure(1.5)
         print("Đứng yên (duty 0):  " + "  ".join(f"{WHEELS[k]} {still[k]:+6.1f}" for k in range(4)) + " RPM")
         for k in range(4):
@@ -215,16 +242,29 @@ def cmd_enc(link, args):
                 print(f"  !! {WHEELS[k]} báo tốc độ khi đứng yên -> encoder nhiễu")
         for i in range(4):
             print(f"-> Chạy bánh {WHEELS[i]} ...", flush=True)
+            stage[0] = WHEELS[i]
             cur[:] = [duty if k == i else 0.0 for k in range(4)]
             avg = measure(args.seconds)
             cur[:] = [0.0] * 4
+            stage[0] = "nghỉ"
             rows.append((i, avg))
             print("   tốc độ đo:  " + "  ".join(f"{WHEELS[k]} {avg[k]:+6.1f}" for k in range(4)) + " RPM")
             time.sleep(1.0)                                  # chờ bánh dừng hẳn
+        if duty_all > 0:
+            print(f"-> Chạy CẢ 4 BÁNH cùng lúc (duty {duty_all:.0%}) – thử nguồn khi tải nặng nhất ...", flush=True)
+            stage[0] = "CẢ 4 BÁNH"
+            cur[:] = [duty_all] * 4
+            all_avg = measure(args.seconds)
+            cur[:] = [0.0] * 4
+            stage[0] = "nghỉ"
+            print("   tốc độ đo:  " + "  ".join(f"{WHEELS[k]} {all_avg[k]:+6.1f}" for k in range(4)) + " RPM")
+            time.sleep(1.0)
     finally:
         cur[:] = [0.0] * 4
         stop_ev.set()
         th.join()
+        if pm.is_alive():
+            pm.join()
         link.estop(True)                                     # phanh giữ cả 4 bánh
         time.sleep(0.1)
     print("\nKẾT QUẢ (bánh đang chạy phải có tốc độ hợp lý, 3 bánh còn lại ~0):")
@@ -234,7 +274,26 @@ def cmd_enc(link, args):
         if others:
             line += f" | bánh khác cũng báo tốc độ: {', '.join(others)} (nhiễu / đấu chéo encoder)"
         print(line)
-    print(f"Nguồn Pi: {pi_power_state()}")
+    if all_avg is not None:
+        weak = [WHEELS[k] for k in range(4) if abs(all_avg[k]) < 3]
+        print(f"  CẢ 4 BÁNH: " + "  ".join(f"{WHEELS[k]} {all_avg[k]:+.1f}" for k in range(4)) + " RPM -> "
+              + ("cả 4 encoder có xung" if not weak else f"KHÔNG có xung ở: {', '.join(weak)}"))
+    print("\nNGUỒN PI TRONG LÚC ĐỘNG CƠ CHẠY (đo mỗi 0,25 s):")
+    if not power_ok[0] or not power:
+        print("  không đo được (máy này không có vcgencmd)")
+    else:
+        bad = []
+        for name in ["đứng yên"] + list(WHEELS) + ["CẢ 4 BÁNH"]:
+            if name in power:
+                n, low = power[name]
+                print(f"  {name:10s}: " + (f"ổn định ({n} lần đo)" if low == 0 else f"THIẾU ĐIỆN {low}/{n} lần đo"))
+                if low:
+                    bad.append(name)
+        if bad:
+            print(f"  -> Pi THIẾU ĐIỆN khi động cơ chạy ({', '.join(bad)}): nguồn dùng chung bị sụt áp. "
+                  "Tách nguồn Pi riêng, hoặc dùng mạch hạ áp / adapter dòng lớn hơn, dây nguồn to và ngắn hơn.")
+        else:
+            print("  -> Nguồn dùng chung ĐỦ cho Pi trong suốt bài thử (không lần đo nào thiếu điện).")
     print("Đã PHANH 4 bánh. TẮT công tắc động cơ. Nhìn lại: bánh nào KHÔNG quay khi tới lượt -> kiểm tra dây động cơ / L298N.")
 
 
@@ -563,6 +622,7 @@ def main():
     p = sub.add_parser("dir"); p.add_argument("--duty", type=float, default=0.3)
     p = sub.add_parser("count"); p.add_argument("--wheel", type=int, default=0); p.add_argument("--turns", type=int, default=10)
     p = sub.add_parser("enc"); p.add_argument("--duty", type=float, default=0.3); p.add_argument("--seconds", type=float, default=2.0)
+    p.add_argument("--duty-all", type=float, default=0.5, help="duty lượt chạy cả 4 bánh (0 = bỏ lượt này)")
     p = sub.add_parser("live"); p.add_argument("--seconds", type=float, default=60.0); p.add_argument("--every", type=float, default=2.0)
     p = sub.add_parser("pattern"); p.add_argument("--speed", type=float, default=0.15)
     p = sub.add_parser("ident"); p.add_argument("--duty", type=float, default=0.5); p.add_argument("--on-floor", action="store_true")

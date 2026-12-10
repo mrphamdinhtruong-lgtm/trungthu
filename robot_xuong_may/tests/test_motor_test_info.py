@@ -69,5 +69,8 @@ def test_enc_runs_each_wheel_open_loop_and_brakes():
     duties = [line for line in fa.rx_lines if line.startswith("O,")]
     assert any(line.startswith("O,0.300,0.000,0.000,0.000") for line in duties)
     assert any(line.startswith("O,0.000,0.000,0.000,0.300") for line in duties)
-    assert not any(line.count("0.300") > 1 for line in duties)              # luôn chỉ 1 bánh chạy
+    assert not any(line.count("0.300") > 1 for line in duties)              # lượt từng bánh: chỉ 1 bánh chạy
+    assert any(line.startswith("O,0.500,0.500,0.500,0.500") for line in duties)   # lượt cả 4 bánh
+    assert "CẢ 4 BÁNH" in r.stdout and "cả 4 encoder có xung" in r.stdout, r.stdout
+    assert "NGUỒN PI TRONG LÚC ĐỘNG CƠ CHẠY" in r.stdout
     assert "E,1" in fa.rx_lines
