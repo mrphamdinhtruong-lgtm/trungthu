@@ -4,7 +4,7 @@
 #ifndef CONFIG_GEN_H
 #define CONFIG_GEN_H
 
-#define FW_CONFIG_HASH         "90bc2c2b"
+#define FW_CONFIG_HASH         "5032c5d8"
 
 // ---- Truyền thông & thời gian ----
 #define SERIAL_BAUD            115200UL
@@ -16,10 +16,10 @@
 // ---- Động cơ & encoder ----
 #define RPM_NOMINAL            110.0f
 #define COUNTS_PER_REV         1980.0f
-#define MOTOR_INVERT_FL        0
-#define MOTOR_INVERT_FR        1
-#define MOTOR_INVERT_RL        0
-#define MOTOR_INVERT_RR        1
+#define MOTOR_INVERT_FL        1
+#define MOTOR_INVERT_FR        0
+#define MOTOR_INVERT_RL        1
+#define MOTOR_INVERT_RR        0
 #define PWM_DEADZONE           28
 #define PWM_TIMER1_FAST        1
 #define ACCEL_LIMIT_RPM_S      300.0f

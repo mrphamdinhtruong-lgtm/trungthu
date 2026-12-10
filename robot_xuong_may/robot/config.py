@@ -46,8 +46,10 @@ CMD_TIMEOUT_MS = 500                # Mất lệnh từ Pi quá thời gian này
 HW_WATCHDOG = True                  # Bật watchdog phần cứng AVR (treo chương trình -> tự reset)
 
 # Đảo chiều quay từng động cơ nếu đấu dây ngược (FL, FR, RL, RR)
-# Bên phải thường lắp đối xứng nên đảo chiều. Kiểm tra bằng: python tools/motor_test.py dir
-MOTOR_INVERT = (False, True, False, True)
+# Bên phải lắp đối xứng bên trái nên chiều đảo ngược nhau. Kiểm tra bằng: python tools/motor_test.py enc --duty-all 0
+# Robot thật 10/12/2026 (đỏ M1 -> OUT1/OUT3, trắng M2 -> OUT2/OUT4): FL, RL, RR quay LÙI với bộ cũ
+# (False, True, False, True) -> đảo cả 3; FR (chưa quay được lúc thử) đảo theo đối xứng – cần kiểm tra lại.
+MOTOR_INVERT = (True, False, True, False)
 
 PWM_DEADZONE = 28                   # Bù vùng chết PWM (0..255) – động cơ bắt đầu quay từ giá trị này
 PWM_TIMER1_FAST = True              # Đưa PWM chân D9/D10 lên ~980 Hz cho giống D5/D6
