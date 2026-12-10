@@ -74,3 +74,24 @@ def test_enc_runs_each_wheel_open_loop_and_brakes():
     assert "CẢ 4 BÁNH" in r.stdout and "cả 4 encoder có xung" in r.stdout, r.stdout
     assert "NGUỒN PI TRONG LÚC ĐỘNG CƠ CHẠY" in r.stdout
     assert "E,1" in fa.rx_lines
+
+
+def test_load_runs_four_moves_closed_loop_and_brakes():
+    """motor_test load (trên sàn, có tải): 4 hướng bằng lệnh W vòng kín, in đánh giá lực + nguồn, kết thúc phanh E,1."""
+    import subprocess
+    from robot.fake_arduino import FakeArduino
+    fa = FakeArduino(cfg, fwconfig.config_hash(cfg)).start()
+    try:
+        r = subprocess.run([sys.executable, str(ROOT / "tools" / "motor_test.py"), "--port", fa.port, "load",
+                            "--seconds", "1.5"], input="\n", capture_output=True, encoding="utf-8",
+                           errors="replace", cwd=ROOT, timeout=90, env=dict(os.environ, PYTHONIOENCODING="utf-8"))
+    finally:
+        fa.stop()
+    assert r.returncode == 0, r.stderr[-800:]
+    for name in ("TIẾN", "LÙI", "SANG TRÁI", "SANG PHẢI"):
+        assert f"-> {name}" in r.stdout, r.stdout
+    assert "DỪNG SỚM" not in r.stdout and "ĐỦ LỰC" in r.stdout, r.stdout
+    assert "NGUỒN PI TRONG LÚC ĐỘNG CƠ CHẠY" in r.stdout
+    w = [line for line in fa.rx_lines if line.startswith("W,")]
+    assert w and not any(line.startswith("O,") for line in fa.rx_lines)   # vòng kín, không vòng hở
+    assert "E,1" in fa.rx_lines

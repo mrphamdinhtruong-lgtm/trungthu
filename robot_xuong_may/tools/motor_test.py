@@ -9,6 +9,7 @@ CÔNG CỤ THỬ ĐỘNG CƠ / CON QUAY / NHẬN DẠNG / CHỈNH SAC-DOB
   python tools/motor_test.py live                # quay tay / lay dây: số vòng 4 bánh + nguồn Pi mỗi 2 s (tìm encoder chập chờn)
   python tools/motor_test.py enc                 # CẤP ĐIỆN động cơ (kê robot lên): chạy vòng hở từng bánh, đọc encoder cả 4 bánh
   python tools/motor_test.py pattern             # tiến/lùi/ngang/quay -> kiểm tra lắp con lăn mecanum
+  python tools/motor_test.py load --load 25     # TRÊN SÀN có tải: tiến/lùi/trái/phải, đo lực động cơ + lệch hướng + nguồn Pi
   python tools/motor_test.py ident               # đo vùng chết PWM + nhận dạng Kn, tau_n (kê bánh lên)
   python tools/motor_test.py step --modes 0 1 2  # đáp ứng bậc thang PI / SAC / SAC+DOB -> CSV + đồ thị
   python tools/motor_test.py tune gie 8          # chỉnh tham số khi đang chạy (mất khi reset Arduino)
@@ -97,6 +98,59 @@ def pi_power_note() -> str:
     if val & 0x10000:
         return "\n  !  Pi đã TỪNG thiếu điện từ lúc bật máy (ROBOT MENU mục 4) -> nên thay nguồn 5,1 V – 3 A chính hãng."
     return ""
+
+
+class PiPowerMonitor:
+    """Đo nguồn Pi mỗi 0,25 s, ghi theo từng lượt (vcgencmd get_throttled bit 0 = Pi ĐANG thiếu điện)."""
+
+    def __init__(self):
+        import threading
+        self.stage = "đứng yên"
+        self.data = {}                                     # lượt -> [số lần đo, số lần thiếu điện]
+        self.ok = True                                     # False: không đọc được vcgencmd (không phải Pi)
+        self._stop = threading.Event()
+        self._th = threading.Thread(target=self._run, daemon=True)
+
+    def start(self):
+        self._th.start()
+        return self
+
+    def stop(self):
+        self._stop.set()
+        if self._th.is_alive():
+            self._th.join()
+
+    def _run(self):
+        while not self._stop.is_set():
+            v = _throttled_value()
+            if v is None:
+                self.ok = False
+                return
+            rec = self.data.setdefault(self.stage, [0, 0])
+            rec[0] += 1
+            if v & 0x1:
+                rec[1] += 1
+            time.sleep(0.25)
+
+    def report(self, order) -> list:
+        """In bảng nguồn Pi theo lượt; trả về danh sách lượt bị thiếu điện."""
+        print("\nNGUỒN PI TRONG LÚC ĐỘNG CƠ CHẠY (đo mỗi 0,25 s):")
+        if not self.ok or not self.data:
+            print("  không đo được (máy này không có vcgencmd)")
+            return []
+        bad = []
+        for name in list(order) + [k for k in self.data if k not in order]:
+            if name in self.data:
+                n, low = self.data[name]
+                print(f"  {name:10s}: " + (f"ổn định ({n} lần đo)" if low == 0 else f"THIẾU ĐIỆN {low}/{n} lần đo"))
+                if low:
+                    bad.append(name)
+        if bad:
+            print(f"  -> Pi THIẾU ĐIỆN khi động cơ chạy ({', '.join(bad)}): nguồn dùng chung bị sụt áp. "
+                  "Tách nguồn Pi riêng, hoặc dùng mạch hạ áp / adapter dòng lớn hơn, dây nguồn to và ngắn hơn.")
+        else:
+            print("  -> Nguồn dùng chung ĐỦ cho Pi trong suốt bài thử (không lần đo nào thiếu điện).")
+        return bad
 
 
 def hold(link, seconds, fn, rate=25.0):
@@ -193,21 +247,6 @@ def cmd_enc(link, args):
     duty_all = max(0.0, min(0.6, args.duty_all))
     cur = [0.0] * 4
     stop_ev = threading.Event()
-    stage = ["đứng yên"]                                   # lượt đang chạy (để ghi nguồn Pi theo lượt)
-    power = {}                                             # lượt -> [số lần đo, số lần THIẾU ĐIỆN]
-    power_ok = [True]                                      # False: không đọc được vcgencmd
-
-    def power_monitor():                                   # đo nguồn Pi mỗi 0,25 s suốt bài thử
-        while not stop_ev.is_set():
-            v = _throttled_value()
-            if v is None:
-                power_ok[0] = False
-                return
-            rec = power.setdefault(stage[0], [0, 0])
-            rec[0] += 1
-            if v & 0x1:                                    # bit 0: Pi đang thiếu điện NGAY LÚC ĐO
-                rec[1] += 1
-            time.sleep(0.25)
 
     def keep_alive():
         while not stop_ev.is_set():
@@ -227,7 +266,7 @@ def cmd_enc(link, args):
 
     th = threading.Thread(target=keep_alive, daemon=True)
     th.start()
-    pm = threading.Thread(target=power_monitor, daemon=True)
+    pm = PiPowerMonitor()
     rows = []
     all_avg = None
     try:
@@ -242,29 +281,28 @@ def cmd_enc(link, args):
                 print(f"  !! {WHEELS[k]} báo tốc độ khi đứng yên -> encoder nhiễu")
         for i in range(4):
             print(f"-> Chạy bánh {WHEELS[i]} ...", flush=True)
-            stage[0] = WHEELS[i]
+            pm.stage = WHEELS[i]
             cur[:] = [duty if k == i else 0.0 for k in range(4)]
             avg = measure(args.seconds)
             cur[:] = [0.0] * 4
-            stage[0] = "nghỉ"
+            pm.stage = "nghỉ"
             rows.append((i, avg))
             print("   tốc độ đo:  " + "  ".join(f"{WHEELS[k]} {avg[k]:+6.1f}" for k in range(4)) + " RPM")
             time.sleep(1.0)                                  # chờ bánh dừng hẳn
         if duty_all > 0:
             print(f"-> Chạy CẢ 4 BÁNH cùng lúc (duty {duty_all:.0%}) – thử nguồn khi tải nặng nhất ...", flush=True)
-            stage[0] = "CẢ 4 BÁNH"
+            pm.stage = "CẢ 4 BÁNH"
             cur[:] = [duty_all] * 4
             all_avg = measure(args.seconds)
             cur[:] = [0.0] * 4
-            stage[0] = "nghỉ"
+            pm.stage = "nghỉ"
             print("   tốc độ đo:  " + "  ".join(f"{WHEELS[k]} {all_avg[k]:+6.1f}" for k in range(4)) + " RPM")
             time.sleep(1.0)
     finally:
         cur[:] = [0.0] * 4
         stop_ev.set()
         th.join()
-        if pm.is_alive():
-            pm.join()
+        pm.stop()
         link.estop(True)                                     # phanh giữ cả 4 bánh
         time.sleep(0.1)
     print("\nKẾT QUẢ (bánh đang chạy phải có tốc độ hợp lý, 3 bánh còn lại ~0):")
@@ -278,22 +316,7 @@ def cmd_enc(link, args):
         weak = [WHEELS[k] for k in range(4) if abs(all_avg[k]) < 3]
         print(f"  CẢ 4 BÁNH: " + "  ".join(f"{WHEELS[k]} {all_avg[k]:+.1f}" for k in range(4)) + " RPM -> "
               + ("cả 4 encoder có xung" if not weak else f"KHÔNG có xung ở: {', '.join(weak)}"))
-    print("\nNGUỒN PI TRONG LÚC ĐỘNG CƠ CHẠY (đo mỗi 0,25 s):")
-    if not power_ok[0] or not power:
-        print("  không đo được (máy này không có vcgencmd)")
-    else:
-        bad = []
-        for name in ["đứng yên"] + list(WHEELS) + ["CẢ 4 BÁNH"]:
-            if name in power:
-                n, low = power[name]
-                print(f"  {name:10s}: " + (f"ổn định ({n} lần đo)" if low == 0 else f"THIẾU ĐIỆN {low}/{n} lần đo"))
-                if low:
-                    bad.append(name)
-        if bad:
-            print(f"  -> Pi THIẾU ĐIỆN khi động cơ chạy ({', '.join(bad)}): nguồn dùng chung bị sụt áp. "
-                  "Tách nguồn Pi riêng, hoặc dùng mạch hạ áp / adapter dòng lớn hơn, dây nguồn to và ngắn hơn.")
-        else:
-            print("  -> Nguồn dùng chung ĐỦ cho Pi trong suốt bài thử (không lần đo nào thiếu điện).")
+    pm.report(["đứng yên"] + list(WHEELS) + ["CẢ 4 BÁNH"])
     print("Đã PHANH 4 bánh. TẮT công tắc động cơ. Nhìn lại: bánh nào KHÔNG quay khi tới lượt -> kiểm tra dây động cơ / L298N.")
 
 
@@ -335,6 +358,98 @@ def cmd_pattern(link, args):
         hold(link, 1.5, lambda t: link.send_wheels(rpm))
         hold(link, 0.8, lambda t: link.stop())
     print("Nếu SANG TRÁI/PHẢI bị chạy chéo hoặc xoay -> con lăn mecanum lắp sai (phải thành hình chữ X nhìn từ trên).")
+
+
+def _wrap180(d: float) -> float:
+    return (d + 180.0) % 360.0 - 180.0
+
+
+def cmd_load(link, args):
+    """CHẠY THỬ CÓ TẢI trên sàn (vd chở 25 kg): TIẾN, LÙI, SANG TRÁI, SANG PHẢI ở vòng kín.
+    Mỗi lượt đo: tốc độ đặt / đo 4 bánh, mức ga u (|u| ~ 1 = động cơ hết lực), góc lệch hướng (la bàn), nguồn Pi.
+    An toàn: tự PHANH nếu robot xoay quá --max-turn độ (bánh quay sai chiều / con lăn lắp sai) hoặc Ctrl+C."""
+    kin = MecanumKinematics.from_config(cfg)
+    v = max(0.05, min(0.35, args.speed))
+    moves = [("TIẾN", (v, 0.0, 0.0)), ("LÙI", (-v, 0.0, 0.0)), ("SANG TRÁI", (0.0, v, 0.0)), ("SANG PHẢI", (0.0, -v, 0.0))]
+    print(f"CHẠY THỬ CÓ TẢI {args.load:g} kg – tốc độ {v:.2f} m/s, mỗi hướng {args.seconds:.1f} s "
+          f"(đi ~{v * args.seconds * 100:.0f} cm rồi chạy ngược về).")
+    print("Robot đặt TRÊN SÀN, tải buộc chắc, xung quanh trống ≥ 1,5 m. Tay đặt sẵn ở công tắc / nút dừng khẩn.")
+    print(f"Robot tự PHANH nếu xoay quá {args.max_turn:g}°. Ctrl+C bất cứ lúc nào = PHANH.")
+    input(">> BẬT công tắc động cơ rồi nhấn Enter để bắt đầu...")
+    pm = PiPowerMonitor().start()
+    results, aborted = [], None
+    try:
+        hold(link, 1.0, lambda t: link.stop())
+        for name, (vx, vy, wz) in moves:
+            tgt = kin.inverse(vx, vy, wz)
+            print(f"-> {name:9s} đặt: " + "  ".join(f"{WHEELS[k]} {tgt[k]:+5.1f}" for k in range(4)) + " RPM", flush=True)
+            pm.stage = name
+            tel = link.telemetry
+            yaw0 = tel.yaw if tel.yaw_ok else None
+            samples, turn = [], 0.0
+            t0 = time.monotonic()
+            while time.monotonic() - t0 < args.seconds:
+                link.send_wheels(tgt)
+                tel = link.telemetry
+                if time.monotonic() - t0 > 0.7:             # bỏ 0,7 s đầu (đang tăng tốc)
+                    samples.append((list(tel.rpm), list(tel.u)))
+                if yaw0 is not None and tel.yaw_ok:
+                    turn = _wrap180(tel.yaw - yaw0)
+                    if abs(turn) > args.max_turn:
+                        aborted = (f"{name}: robot XOAY {turn:+.0f}° (quá {args.max_turn:g}°) -> có bánh quay SAI CHIỀU "
+                                   "hoặc con lăn mecanum lắp sai")
+                        break
+                if tel.estop:
+                    aborted = "Arduino báo DỪNG KHẨN (nút dừng khẩn / lệnh E)"
+                    break
+                time.sleep(0.04)
+            pm.stage = "nghỉ"
+            hold(link, 1.2, lambda t: link.stop())
+            results.append((name, tgt, samples, turn if yaw0 is not None else None))
+            if aborted:
+                break
+    finally:
+        link.stop()
+        pm.stop()
+        link.estop(True)                                     # phanh giữ cả 4 bánh
+        time.sleep(0.1)
+
+    print(f"\nKẾT QUẢ CHẠY CÓ TẢI {args.load:g} kg ở {v:.2f} m/s")
+    print("  (đo = tốc độ thực / tốc độ đặt; ga = mức điều khiển trung bình, 100 % = hết lực; bão hòa = % thời gian ga ≥ 95 %)")
+    weak, drift = [], []
+    for name, tgt, samples, turn in results:
+        if not samples:
+            print(f"  {name}: không đủ số liệu (dừng sớm)")
+            continue
+        parts = []
+        for k in range(4):
+            meas = sum(abs(sm[0][k]) for sm in samples) / len(samples)
+            ga = sum(abs(sm[1][k]) for sm in samples) / len(samples)
+            sat = 100.0 * sum(1 for sm in samples if abs(sm[1][k]) >= 0.95) / len(samples)
+            ratio = meas / abs(tgt[k]) if abs(tgt[k]) > 1e-3 else 1.0
+            flag = ""
+            if sat > 30.0 or ratio < 0.8:
+                flag = " THIẾU LỰC"
+                weak.append(f"{name}/{WHEELS[k]}")
+            parts.append(f"      {WHEELS[k]}: đo {100 * ratio:3.0f}%   ga {100 * ga:3.0f}%   bão hòa {sat:3.0f}%{flag}")
+        hd = "" if turn is None else f"  (lệch hướng {turn:+.1f}°)"
+        print(f"  {name}{hd}")
+        print("\n".join(parts))
+        if turn is not None and abs(turn) > (10.0 if name in ("TIẾN", "LÙI") else 15.0):
+            drift.append(f"{name} {turn:+.0f}°")
+    print()
+    if aborted:
+        print(f"  !! DỪNG SỚM: {aborted}. Chạy lại 'enc' (kê robot) để xem bánh nào quay sai chiều.")
+    if weak:
+        print(f"  -> THIẾU LỰC ở: {', '.join(weak)}. Động cơ / L298N không kéo nổi {args.load:g} kg ở {v:.2f} m/s: "
+              "giảm tốc độ (--speed nhỏ hơn) hoặc giảm tải; kiểm tra nguồn 12 V có bị sụt khi chạy không.")
+    elif results and not aborted:
+        print(f"  -> ĐỦ LỰC: cả 4 bánh bám tốc độ đặt khi chở {args.load:g} kg ở {v:.2f} m/s.")
+    if drift:
+        print(f"  -> Lệch hướng nhiều: {', '.join(drift)} (bài này chưa bật giữ hướng bằng la bàn; chương trình chính sẽ tự bù). "
+              "Lệch lớn ở SANG TRÁI/PHẢI: kiểm tra con lăn hình chữ X và tải đặt lệch tâm.")
+    pm.report(["đứng yên"] + [m[0] for m in moves])
+    print("Đã PHANH 4 bánh. TẮT công tắc động cơ. Sờ thử tản nhiệt 2 L298N: nóng quá không giữ tay được -> giảm tải / tốc độ.")
 
 
 def cmd_ident(link, args):
@@ -625,6 +740,9 @@ def main():
     p.add_argument("--duty-all", type=float, default=0.5, help="duty lượt chạy cả 4 bánh (0 = bỏ lượt này)")
     p = sub.add_parser("live"); p.add_argument("--seconds", type=float, default=60.0); p.add_argument("--every", type=float, default=2.0)
     p = sub.add_parser("pattern"); p.add_argument("--speed", type=float, default=0.15)
+    p = sub.add_parser("load"); p.add_argument("--speed", type=float, default=0.15)
+    p.add_argument("--seconds", type=float, default=2.5); p.add_argument("--load", type=float, default=25.0)
+    p.add_argument("--max-turn", type=float, default=30.0)
     p = sub.add_parser("ident"); p.add_argument("--duty", type=float, default=0.5); p.add_argument("--on-floor", action="store_true")
     p = sub.add_parser("step")
     p.add_argument("--wheel", type=int, default=0)
@@ -638,7 +756,7 @@ def main():
 
     link = connect(args.port, allow_sniffer=(args.cmd == "params"))
     try:
-        {"dir": cmd_dir, "count": cmd_count, "live": cmd_live, "enc": cmd_enc, "pattern": cmd_pattern, "ident": cmd_ident,
+        {"dir": cmd_dir, "count": cmd_count, "live": cmd_live, "enc": cmd_enc, "pattern": cmd_pattern, "load": cmd_load, "ident": cmd_ident,
          "step": cmd_step, "tune": cmd_tune, "params": cmd_params, "imu": cmd_imu}[args.cmd](link, args)
     except KeyboardInterrupt:
         print("\nDừng.")
