@@ -364,6 +364,16 @@ def _wrap180(d: float) -> float:
     return (d + 180.0) % 360.0 - 180.0
 
 
+def _load_flag(ratio: float, sat: float) -> str:
+    """Đánh giá 1 bánh trong bài load: '' (tốt) / 'MẤT KIỂM SOÁT' (ga bão hòa mà quay QUÁ nhanh -> encoder chéo/nhiễu)
+    / 'THIẾU LỰC' (ga bão hòa hoặc không đạt 80 % tốc độ đặt)."""
+    if sat > 30.0 and ratio > 1.5:
+        return "MẤT KIỂM SOÁT"
+    if sat > 30.0 or ratio < 0.8:
+        return "THIẾU LỰC"
+    return ""
+
+
 def cmd_load(link, args):
     """CHẠY THỬ CÓ TẢI trên sàn (vd chở 25 kg): TIẾN, LÙI, SANG TRÁI, SANG PHẢI ở vòng kín.
     Mỗi lượt đo: tốc độ đặt / đo 4 bánh, mức ga u (|u| ~ 1 = động cơ hết lực), góc lệch hướng (la bàn), nguồn Pi.
@@ -387,12 +397,22 @@ def cmd_load(link, args):
             tel = link.telemetry
             yaw0 = tel.yaw if tel.yaw_ok else None
             samples, turn = [], 0.0
+            runaway = [0] * 4
             t0 = time.monotonic()
             while time.monotonic() - t0 < args.seconds:
                 link.send_wheels(tgt)
                 tel = link.telemetry
                 if time.monotonic() - t0 > 0.7:             # bỏ 0,7 s đầu (đang tăng tốc)
                     samples.append((list(tel.rpm), list(tel.u)))
+                    for k in range(4):                     # ga 100 % mà vẫn quay QUÁ nhanh -> mất kiểm soát
+                        bad = abs(tel.u[k]) >= 0.95 and abs(tel.rpm[k]) > 1.6 * abs(tgt[k]) + 10.0
+                        runaway[k] = runaway[k] + 1 if bad else 0
+                    k = max(range(4), key=lambda j: runaway[j])
+                    if runaway[k] >= 15:                   # ~0,6 s liên tục
+                        aborted = (f"{name}: bánh {WHEELS[k]} MẤT KIỂM SOÁT (ga 100 % mà tốc độ đo gấp "
+                                   f"{abs(tel.rpm[k]) / max(abs(tgt[k]), 1e-3):.1f} lần tốc độ đặt) -> encoder ĐẤU CHÉO "
+                                   "giữa các bánh / nhiễu")
+                        break
                 if yaw0 is not None and tel.yaw_ok:
                     turn = _wrap180(tel.yaw - yaw0)
                     if abs(turn) > args.max_turn:
@@ -416,7 +436,7 @@ def cmd_load(link, args):
 
     print(f"\nKẾT QUẢ CHẠY CÓ TẢI {args.load:g} kg ở {v:.2f} m/s")
     print("  (đo = tốc độ thực / tốc độ đặt; ga = mức điều khiển trung bình, 100 % = hết lực; bão hòa = % thời gian ga ≥ 95 %)")
-    weak, drift = [], []
+    weak, drift, lost = [], [], []
     for name, tgt, samples, turn in results:
         if not samples:
             print(f"  {name}: không đủ số liệu (dừng sớm)")
@@ -427,10 +447,12 @@ def cmd_load(link, args):
             ga = sum(abs(sm[1][k]) for sm in samples) / len(samples)
             sat = 100.0 * sum(1 for sm in samples if abs(sm[1][k]) >= 0.95) / len(samples)
             ratio = meas / abs(tgt[k]) if abs(tgt[k]) > 1e-3 else 1.0
-            flag = ""
-            if sat > 30.0 or ratio < 0.8:
-                flag = " THIẾU LỰC"
+            flag = _load_flag(ratio, sat)
+            if flag == "MẤT KIỂM SOÁT":
+                lost.append(f"{name}/{WHEELS[k]}")
+            elif flag:
                 weak.append(f"{name}/{WHEELS[k]}")
+            flag = f" {flag}" if flag else ""
             parts.append(f"      {WHEELS[k]}: đo {100 * ratio:3.0f}%   ga {100 * ga:3.0f}%   bão hòa {sat:3.0f}%{flag}")
         hd = "" if turn is None else f"  (lệch hướng {turn:+.1f}°)"
         print(f"  {name}{hd}")
@@ -440,10 +462,13 @@ def cmd_load(link, args):
     print()
     if aborted:
         print(f"  !! DỪNG SỚM: {aborted}. Chạy lại 'enc' (kê robot) để xem bánh nào quay sai chiều.")
-    if weak:
+    if lost:
+        print(f"  -> MẤT KIỂM SOÁT ở: {', '.join(lost)}. Bộ điều khiển đọc NHẦM encoder của bánh khác (dây vàng / dây động cơ "
+              "đấu chéo) nên đẩy hết ga. Mọi đánh giá lực ở lần chạy này KHÔNG có giá trị – sửa đấu chéo rồi chạy lại.")
+    elif weak:
         print(f"  -> THIẾU LỰC ở: {', '.join(weak)}. Động cơ / L298N không kéo nổi {args.load:g} kg ở {v:.2f} m/s: "
               "giảm tốc độ (--speed nhỏ hơn) hoặc giảm tải; kiểm tra nguồn 12 V có bị sụt khi chạy không.")
-    elif results and not aborted:
+    if results and not aborted and not weak and not lost:
         print(f"  -> ĐỦ LỰC: cả 4 bánh bám tốc độ đặt khi chở {args.load:g} kg ở {v:.2f} m/s.")
     if drift:
         print(f"  -> Lệch hướng nhiều: {', '.join(drift)} (bài này chưa bật giữ hướng bằng la bàn; chương trình chính sẽ tự bù). "

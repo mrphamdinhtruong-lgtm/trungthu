@@ -95,3 +95,14 @@ def test_load_runs_four_moves_closed_loop_and_brakes():
     w = [line for line in fa.rx_lines if line.startswith("W,")]
     assert w and not any(line.startswith("O,") for line in fa.rx_lines)   # vòng kín, không vòng hở
     assert "E,1" in fa.rx_lines
+
+
+def test_load_flag_separates_crossed_encoder_from_weak_motor():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("motor_test_mod", ROOT / "tools" / "motor_test.py")
+    mt = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mt)
+    assert mt._load_flag(1.03, 0.0) == ""
+    assert mt._load_flag(2.56, 100.0) == "MẤT KIỂM SOÁT"     # số liệu thật: encoder RL/RR chéo nhau
+    assert mt._load_flag(0.07, 100.0) == "THIẾU LỰC"
+    assert mt._load_flag(0.7, 0.0) == "THIẾU LỰC"
