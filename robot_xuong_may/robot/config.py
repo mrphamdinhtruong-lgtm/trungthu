@@ -30,6 +30,10 @@ ENCODER_PPR_MOTOR = 11              # Số xung/vòng trên trục động cơ (
 GEAR_RATIO = 90.0                   # Tỉ số truyền hộp số (110 RPM ~ 1:90) – KIỂM TRA bằng tools/motor_test.py count
 ENCODER_EDGES = 2                   # Đếm cả cạnh lên & xuống của kênh A (CHANGE) -> x2
 WHEEL_RPM_LIMIT = 85.0              # Giới hạn tốc độ đặt mỗi bánh (L298N sụt áp ~2 V nên không đạt 110 RPM)
+DRIVE_OPEN_LOOP = False             # DỰ PHÒNG khi encoder hỏng / nhiễu: Pi gửi lệnh VÒNG HỞ (duty) thay cho tốc độ đặt.
+                                    # Robot vẫn chạy, hướng giữ bằng la bàn; tốc độ không ổn định, odometry sai.
+                                    # Chỉ phía Pi – KHÔNG cần nạp lại Arduino.
+OPEN_LOOP_FULL_RPM = 95.0           # RPM ứng với duty 100 % khi chạy vòng hở (ước lượng)
 
 # =====================================================================
 # [B] ARDUINO UNO – CHÂN, TRUYỀN THÔNG, AN TOÀN  (sửa xong phải nạp lại)

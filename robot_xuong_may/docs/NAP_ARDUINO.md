@@ -70,6 +70,8 @@ hoặc bản clone cần driver CH340 (Windows). `Permission denied` trên Pi: `
 
 Không thấy `/dev/ttyACM0`, Pi báo thiếu điện liên tục (`throttled=0x5000x`) hoặc `journalctl -k` có `usb … error -71 … Maybe the USB cable is bad?`: **cáp USB hỏng / đầu cắm lỏng** → thay cáp tốt, cố định cáp bằng băng dính, `sudo reboot` (bộ chia USB của Pi có thể treo sau các lỗi -71). Đang quay tay bánh mà "Mất kết nối Arduino" → cáp bị lay.
 
+Encoder hỏng / nhiễu mà vẫn phải cho robot chạy: đặt `DRIVE_OPEN_LOOP = True` trong `robot/config.py` (chỉ phía Pi, **không cần nạp lại Arduino**) → Pi gửi lệnh vòng hở `O,duty` (duty = RPM / `OPEN_LOOP_FULL_RPM`) thay cho `W,rpm`. Hướng vẫn giữ bằng la bàn; tốc độ phụ thuộc tải/pin, odometry sai. Sửa xong encoder thì đặt lại `False`.
+
 ## 4. Firmware đã được kiểm chứng đến đâu
 
 | Đã kiểm | Kết quả |

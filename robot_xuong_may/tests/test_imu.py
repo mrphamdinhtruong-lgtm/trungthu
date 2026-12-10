@@ -163,3 +163,25 @@ def test_cmd_imu_sign_and_scale(monkeypatch, capsys, le, who, yaw, expect):
     out = capsys.readouterr().out
     for s in expect:
         assert s in out, out
+
+
+def test_drive_open_loop_fallback_sends_duty(monkeypatch):
+    """DRIVE_OPEN_LOOP = True (encoder hỏng): send_wheels gửi 'O,duty' thay cho 'W,rpm'; mặc định vẫn là 'W'."""
+    pytest.importorskip("serial")
+    from robot.fake_arduino import FakeArduino
+    from robot.serial_link import SerialLink
+    assert config.DRIVE_OPEN_LOOP is False                       # cấu hình giao: vòng kín
+    fa = FakeArduino(config, fwconfig.config_hash(config)).start()
+    link = SerialLink(fa.port, config.SERIAL_BAUD).open(wait_info_s=3.0)
+    try:
+        link.send_wheels([47.5, -95.0, 0.0, 190.0])
+        monkeypatch.setattr(config, "DRIVE_OPEN_LOOP", True)
+        monkeypatch.setattr(config, "OPEN_LOOP_FULL_RPM", 95.0)
+        link.send_wheels([47.5, -95.0, 0.0, 190.0])
+        time.sleep(0.3)
+    finally:
+        link.stop()
+        link.close()
+        fa.stop()
+    assert "W,47.5,-95.0,0.0,190.0" in fa.rx_lines
+    assert "O,0.500,-1.000,0.000,1.000" in fa.rx_lines

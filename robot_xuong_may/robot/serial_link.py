@@ -386,6 +386,11 @@ class SerialLink:
         return self.ser is not None and (time.monotonic() - self._last_rx) < timeout
 
     def send_wheels(self, rpm: Sequence[float]) -> None:
+        from robot import config as _cfg
+        if getattr(_cfg, "DRIVE_OPEN_LOOP", False):      # dự phòng khi encoder hỏng: RPM -> duty vòng hở
+            full = float(getattr(_cfg, "OPEN_LOOP_FULL_RPM", 95.0)) or 95.0
+            self.send_open_loop([max(-1.0, min(1.0, r / full)) for r in rpm])
+            return
         self._write("W,%.1f,%.1f,%.1f,%.1f\n" % tuple(rpm))
 
     def send_open_loop(self, duty: Sequence[float]) -> None:
