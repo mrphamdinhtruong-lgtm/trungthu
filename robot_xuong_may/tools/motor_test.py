@@ -6,6 +6,7 @@ CÔNG CỤ THỬ ĐỘNG CƠ / CON QUAY / NHẬN DẠNG / CHỈNH SAC-DOB
 
   python tools/motor_test.py dir                 # quay lần lượt từng bánh -> kiểm tra chiều quay & encoder
   python tools/motor_test.py count --turns 10    # quay tay bánh 10 vòng -> kiểm tra GEAR_RATIO
+  python tools/motor_test.py live                # quay tay / lay dây: số vòng 4 bánh + nguồn Pi mỗi 2 s (tìm encoder chập chờn)
   python tools/motor_test.py pattern             # tiến/lùi/ngang/quay -> kiểm tra lắp con lăn mecanum
   python tools/motor_test.py ident               # đo vùng chết PWM + nhận dạng Kn, tau_n (kê bánh lên)
   python tools/motor_test.py step --modes 0 1 2  # đáp ứng bậc thang PI / SAC / SAC+DOB -> CSV + đồ thị
@@ -60,6 +61,19 @@ def connect(port=None, allow_sniffer: bool = False) -> SerialLink:
         link.close()
         raise SystemExit(SNIFFER_NOTE)
     return link
+
+
+def pi_power_state() -> str:
+    """Trạng thái nguồn Pi ngắn gọn cho lệnh live: 'ổn định' / 'THIẾU ĐIỆN' / 'đã từng thiếu' / '?'."""
+    import subprocess
+    try:
+        out = subprocess.run(["vcgencmd", "get_throttled"], capture_output=True, text=True, timeout=3).stdout
+        val = int(out.strip().split("=")[1], 16)
+    except Exception:
+        return "?"
+    if val & 0x1:
+        return "THIẾU ĐIỆN"
+    return "đã từng thiếu" if val & 0x10000 else "ổn định"
 
 
 def pi_power_note() -> str:
@@ -117,6 +131,38 @@ def cmd_dir(link, args):
         if max(others, default=0) > 3:
             print("   !! Bánh khác cũng báo tốc độ -> có thể đấu nhầm encoder giữa các bánh")
         time.sleep(0.5)
+
+
+def cmd_live(link, args):
+    """Không quay động cơ: cộng dồn số vòng đo được của cả 4 bánh, in mỗi `every` giây kèm trạng thái nguồn Pi.
+    Quay tay lần lượt từng bánh, rồi lay nhẹ từng bó dây encoder: bánh nào số vòng đứng yên khi quay
+    (hoặc tụt khi lay dây) là encoder bánh đó mất nguồn / tiếp xúc kém."""
+    print(f"Trong {args.seconds:.0f} s: quay TAY lần lượt FL, FR, RL, RR mỗi bánh ~1 vòng (công tắc động cơ OFF).")
+    print("Cột = số vòng cộng dồn (tốc độ RPM lúc in). Bánh đang quay mà số vòng đứng yên -> encoder bánh đó không có xung.")
+    print("Ctrl+C để dừng sớm.")
+    revs = [0.0] * 4
+    t0 = last = time.monotonic()
+    next_print = t0 + args.every
+    try:
+        while True:
+            now = time.monotonic()
+            rpm = list(link.telemetry.rpm)
+            for i in range(4):
+                revs[i] += abs(rpm[i]) / 60.0 * (now - last)
+            last = now
+            if now >= next_print or now - t0 >= args.seconds:
+                cols = "  ".join(f"{WHEELS[i]} {revs[i]:5.2f} ({rpm[i]:+5.1f})" for i in range(4))
+                print(f"{now - t0:5.1f}s  {cols}  | nguồn Pi: {pi_power_state()}", flush=True)
+                next_print += args.every
+            if now - t0 >= args.seconds:
+                break
+            time.sleep(0.01)
+    except KeyboardInterrupt:
+        print("Dừng sớm.")
+    print("KẾT QUẢ (mỗi bánh quay ~1 vòng thì phải ra 0,8–1,2):")
+    for i in range(4):
+        verdict = "CÓ xung" if revs[i] >= 0.3 else "KHÔNG có xung (hoặc chưa quay bánh này)"
+        print(f"  {WHEELS[i]}: {revs[i]:.2f} vòng -> {verdict}")
 
 
 def cmd_count(link, args):
@@ -443,6 +489,7 @@ def main():
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("dir"); p.add_argument("--duty", type=float, default=0.3)
     p = sub.add_parser("count"); p.add_argument("--wheel", type=int, default=0); p.add_argument("--turns", type=int, default=10)
+    p = sub.add_parser("live"); p.add_argument("--seconds", type=float, default=60.0); p.add_argument("--every", type=float, default=2.0)
     p = sub.add_parser("pattern"); p.add_argument("--speed", type=float, default=0.15)
     p = sub.add_parser("ident"); p.add_argument("--duty", type=float, default=0.5); p.add_argument("--on-floor", action="store_true")
     p = sub.add_parser("step")
@@ -457,7 +504,7 @@ def main():
 
     link = connect(args.port, allow_sniffer=(args.cmd == "params"))
     try:
-        {"dir": cmd_dir, "count": cmd_count, "pattern": cmd_pattern, "ident": cmd_ident,
+        {"dir": cmd_dir, "count": cmd_count, "live": cmd_live, "pattern": cmd_pattern, "ident": cmd_ident,
          "step": cmd_step, "tune": cmd_tune, "params": cmd_params, "imu": cmd_imu}[args.cmd](link, args)
     except KeyboardInterrupt:
         print("\nDừng.")

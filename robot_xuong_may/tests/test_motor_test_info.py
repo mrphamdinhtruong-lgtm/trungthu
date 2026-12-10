@@ -32,3 +32,19 @@ def test_params_describes_arduino(imu, good_hash, expect):
     assert "SDA->A4" not in r.stdout and "WHO_AM_I" not in r.stdout    # LE COMPASS V2 không phải I2C
     assert "gie" in r.stdout and "mode" in r.stdout
     assert not any(line.startswith("W,") for line in fa.rx_lines)       # không gửi lệnh quay bánh
+
+
+def test_live_counts_all_wheels_without_driving_motors():
+    """motor_test live: in số vòng 4 bánh + nguồn Pi định kỳ, KHÔNG gửi lệnh quay bánh."""
+    from robot.fake_arduino import FakeArduino
+    fa = FakeArduino(cfg, fwconfig.config_hash(cfg)).start()
+    try:
+        r = run_script([ROOT / "tools" / "motor_test.py", "--port", fa.port, "live", "--seconds", "1.5", "--every", "0.5"],
+                       timeout=60)
+    finally:
+        fa.stop()
+    assert r.returncode == 0, r.stderr[-500:]
+    assert "nguồn Pi:" in r.stdout and "KẾT QUẢ" in r.stdout
+    for w in ("FL", "FR", "RL", "RR"):
+        assert f"  {w}: 0.00 vòng -> KHÔNG có xung" in r.stdout, r.stdout
+    assert not any(line.startswith(("W,", "O,")) for line in fa.rx_lines)   # không quay động cơ
