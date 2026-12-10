@@ -68,6 +68,8 @@ Encoder JGB37-520 (board ghi `M1 GND C1 C2 VCC M2`): chỉ dùng **C1**, để t
 Lỗi `avrdude: stk500_recv(): programmer is not responding`: sai cổng, cổng đang bị `main.py` mở, cáp USB chỉ sạc,
 hoặc bản clone cần driver CH340 (Windows). `Permission denied` trên Pi: `sudo usermod -aG dialout $USER` rồi đăng nhập lại.
 
+Không thấy `/dev/ttyACM0`, Pi báo thiếu điện liên tục (`throttled=0x5000x`) hoặc `journalctl -k` có `usb … error -71 … Maybe the USB cable is bad?`: **cáp USB hỏng / đầu cắm lỏng** → thay cáp tốt, cố định cáp bằng băng dính, `sudo reboot` (bộ chia USB của Pi có thể treo sau các lỗi -71). Đang quay tay bánh mà "Mất kết nối Arduino" → cáp bị lay.
+
 ## 4. Firmware đã được kiểm chứng đến đâu
 
 | Đã kiểm | Kết quả |

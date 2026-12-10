@@ -19,10 +19,11 @@
    │                        ├── NÚT DỪNG KHẨN (nấm đỏ, tiếp điểm NC) ──┬── L298N #1  [+12V]  (động cơ FL, FR)
    │                        │      (cắt NGUỒN ĐỘNG CƠ bằng phần cứng)  └── L298N #2  [+12V]  (động cơ RL, RR)
    │                        │
-   │                        └── MẠCH HẠ ÁP 5 V ≥ 3 A (XL4015 5A / UBEC 5V-5A) ── Raspberry Pi 4 (USB-C hoặc chân 5V+GND)
-   │                                                                              │
-   │                                                                              └── USB ── Arduino UNO (nguồn + dữ liệu)
-   │                                                                                          └── 5V ── 4 encoder (+ la bàn khi đo)
+   │                        └── MẠCH HẠ ÁP 5 V ≥ 3 A (XL4015 5A / UBEC 5V-5A) ─┬── Raspberry Pi 4 (USB-C hoặc chân 5V+GND)
+   │                                                                             │      │
+   │                                                                             │      └── USB ── Arduino UNO (nguồn + dữ liệu)
+   │                                                                             │                  └── 5V ── la bàn LE COMPASS V2
+   │                                                                             └── 5V ── VCC 4 encoder (dây XANH DƯƠNG)
 
  GND: nối CHUNG pin – L298N #1 – L298N #2 – Arduino – Raspberry Pi (rất quan trọng)
 ```
@@ -40,10 +41,10 @@
 | Chân UNO | Nối tới | Chức năng | Ghi chú |
 |---|---|---|---|
 | USB (D0/D1) | Raspberry Pi USB | Serial 115200 8N1 | Không dùng D0/D1 cho việc khác |
-| **D2** | Encoder FL – kênh A (C1) | Ngắt INT0 | |
-| **D3** | Encoder FR – kênh A (C1) | Ngắt INT1 | |
-| **A2** | Encoder RL – kênh A (C1) | Ngắt PCINT10 | dùng như chân số |
-| **A3** | Encoder RR – kênh A (C1) | Ngắt PCINT11 | dùng như chân số |
+| **D2** | Encoder FL – dây **VÀNG** (chân C2 trên mạch encoder) | Ngắt INT0 | 1 kênh là đủ (mục 4) |
+| **D3** | Encoder FR – dây **VÀNG** (C2) | Ngắt INT1 | |
+| **A2** | Encoder RL – dây **VÀNG** (C2) | Ngắt PCINT10 | dùng như chân số |
+| **A3** | Encoder RR – dây **VÀNG** (C2) | Ngắt PCINT11 | dùng như chân số |
 | **D5** (PWM) | L298N #1 **ENA** | PWM bánh FL | **tháo jumper ENA** |
 | **D4** | L298N #1 IN1 | Chiều FL | |
 | **D7** | L298N #1 IN2 | Chiều FL | |
@@ -58,11 +59,11 @@
 | **A1** | L298N #2 IN4 | Chiều RR | |
 | **A4** | LE COMPASS V2 **TX → 4,7 kΩ → A4** | Firmware nhận 2 byte góc (UART phần mềm 115200, `LE_COMPASS_ENABLE = True`) | GIỮ NỐI khi chạy firmware robot (mục 2a) |
 | **A5** | **A5 → 4,7 kΩ → RX** la bàn, RX → 2 × 4,7 kΩ → GND | Firmware phát lệnh `'z'` (mức cao tại RX ≈ 3,2 V) | cầu chia áp bắt buộc (mục 2a) |
-| 5V | VCC 4 encoder + **+5V la bàn** | Nguồn 5 V | |
-| GND | GND encoder, GND 2 L298N, GND la bàn | Mass chung | |
+| 5V | **+5V la bàn** | Nguồn 5 V | VCC 4 encoder lấy từ mạch hạ áp 5 V (mục 1, mục 4) |
+| GND | GND 2 L298N (dây GND encoder về đây), GND la bàn | Mass chung | |
 
 > Arduino UNO chỉ có 18 chân I/O khả dụng (trừ D0/D1). 4 động cơ × 3 chân + 4 encoder + 2 chân A4/A5 (cảm biến hướng) = **18 chân – dùng hết**.
-> Vì vậy mỗi encoder chỉ nối **kênh A**; chiều quay được suy ra từ lệnh (firmware chỉ đổi chiều đếm khi bánh gần dừng nên không bị đếm sai lúc đảo chiều). Kênh B (C2) để trống.
+> Vì vậy mỗi encoder chỉ nối **1 kênh** (trên robot này là dây vàng = C2; dây xanh lá = C1 để trống – kênh nào cũng cho cùng số xung); chiều quay được suy ra từ lệnh (firmware chỉ đổi chiều đếm khi bánh gần dừng nên không bị đếm sai lúc đảo chiều).
 
 **Khuyến nghị:** điện trở 10 kΩ kéo xuống GND tại mỗi chân ENA/ENB để động cơ chắc chắn tắt trong lúc Arduino khởi động / nạp chương trình.
 
@@ -165,18 +166,28 @@ L298N sụt áp ~2 V → với pin 12 V động cơ chỉ nhận ~10 V, tốc đ
 
 ## 4. Động cơ JGB37-520 có encoder (6 dây)
 
-Board encoder thường ghi: `M1  GND  C1  C2  3.3V/VCC  M2` (màu dây hay gặp: đỏ M+, trắng M−, xanh dương VCC, đen GND, vàng C1, xanh lá C2 – **kiểm tra nhãn thực tế**).
+**Đấu theo CHỮ IN trên mạch encoder, không theo bảng màu "thường gặp".** Mạch encoder của động cơ trên robot này
+in (từ trên xuống, cạnh giắc 6 chân): `M1  GND  C2  C1  VCC  M2`, màu dây tương ứng: **đỏ, đen, vàng, xanh lá, xanh dương, trắng**.
+Bảng màu trên mạng hay ghi "đen = M−, trắng = GND" → **SAI với động cơ này** (đã đấu nhầm: GND encoder nằm ở OUT2/OUT4,
+một đầu động cơ nằm ở GND → quay tay đếm loạn gấp ~55 lần; nếu cấp điện động cơ, 12 V đi vào chân GND encoder).
 
-| Dây động cơ | Nối tới |
-|---|---|
-| M1, M2 | OUTx của L298N |
-| VCC | 5 V Arduino |
-| GND | GND Arduino |
-| C1 (kênh A) | D2 / D3 / A2 / A3 (theo bánh) |
-| C2 (kênh B) | không nối |
+| Chữ in | Màu dây | Nối tới |
+|---|---|---|
+| M1 | đỏ | OUT1 (FL, RL) / OUT3 (FR, RR) |
+| M2 | **trắng** | OUT2 (FL, RL) / OUT4 (FR, RR) |
+| GND | **đen** | cọc GND của L298N (GND chung với pin, Arduino) |
+| VCC | xanh dương | +5 V mạch hạ áp (chung với Pi) – GND mạch hạ áp phải chung GND robot |
+| C2 | vàng | D2 (FL) / D3 (FR) / A2 (RL) / A3 (RR) |
+| C1 | xanh lá | không nối (quấn băng dính) |
+
+Kiểm tra sau khi đấu (tắt hết nguồn, thang Ω): OUT1–OUT2 và OUT3–OUT4 mỗi cặp **vài Ω** (đo được 3,3 / 4,3 / 7,7 / 6,2 Ω);
+OUT2–GND, OUT4–GND **rất lớn** (MΩ). Có điện: VCC–GND tại mạch encoder ≈ 5 V. Mỗi cọc GND của L298N kẹp tới 4 dây
+(âm nguồn, GND Arduino, 2 dây đen) → siết chặt và kéo thử từng dây.
 
 Thông số: 11 xung/vòng trục động cơ × tỉ số ~1:90 → 990 xung/vòng bánh trên 1 kênh, đếm 2 cạnh → **1980 xung/vòng**.
 Kiểm tra tỉ số thật: `python tools/motor_test.py count --wheel 0 --turns 10`.
+Quay tay khi **công tắc động cơ OFF** (nếu ON, bộ điều khiển sẽ ghì bánh lại). Thử nhanh cả 4 bánh, mỗi bánh 1 vòng (phải ra 0,8–1,2 vòng): `for w in 0 1 2 3; do python tools/motor_test.py count --wheel $w --turns 1; done`.
+Ra ~0 vòng: encoder bánh đó mất nguồn (đo VCC–GND tại mạch encoder) hoặc dây vàng không tới Arduino. Ra hàng chục vòng: GND encoder không nối đúng.
 
 ## 5. Bánh mecanum 97 mm – lắp đúng chiều con lăn
 
