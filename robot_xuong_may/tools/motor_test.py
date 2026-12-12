@@ -240,6 +240,44 @@ def _dir_path(i: int, sign: float) -> str:
     return _IN1_PATH[i] if u > 0 else _IN2_PATH[i]
 
 
+def _split_path(path: str):
+    """'A0 → IN3 L298N số 2' -> ('A0', 'IN3', 'L298N số 2')."""
+    pin, dst = path.split(" → ")
+    name, board = dst.split(" ", 1)
+    return pin, name, board
+
+
+def _pwm_of(duty: float) -> int:
+    """Giá trị PWM (0..255) firmware đưa ra chân EN với mức ga `duty` (giống setMotor())."""
+    a, dz, lin = abs(duty), float(cfg.PWM_DEADZONE), 0.03
+    if a < 0.002:
+        return 0
+    f = a / lin * (dz + (255.0 - dz) * lin) if a < lin else dz + (255.0 - dz) * a
+    return min(255, int(f + 0.5))
+
+
+def _measure_guide(i: int, sign: float, duty: float) -> str:
+    """Hướng dẫn đo điện áp TRONG LÚC bánh i đang chạy (đồng hồ thang V DC)."""
+    _, en, board = _split_path(_EN_PATH[i])
+    hi = _split_path(_dir_path(i, sign))[1]
+    lo = _split_path(_dir_path(i, -sign))[1]
+    k = _pwm_of(duty) / 255.0
+    o1, o2 = _OUT_PATH[i].split(" ", 1)[0].split("/")
+    return (f"   ĐO NGAY (thang V DC, que ĐEN giữ ở vít GND của {board}, que ĐỎ chạm lần lượt):\n"
+            f"      chân {en} ≈ {5.0 * k:.1f} V   |   chân {hi} ≈ 5 V   |   chân {lo} ≈ 0 V\n"
+            f"      rồi que ĐỎ vít {o1}, que ĐEN vít {o2}: ≈ {k * 10.0:.0f} V trở lên (đổi dấu khi chạy chiều kia)")
+
+
+def _swap_fix(pa: str, pb: str) -> str:
+    """Câu sửa khi 2 dây chiều pa, pb (dạng 'D13 → IN2 L298N số 2') bị tráo chỗ."""
+    a_pin, a_in, a_board = _split_path(pa)
+    b_pin, b_in, b_board = _split_path(pb)
+    where = (f"{a_in} và {b_in} của {a_board}" if a_board == b_board else f"{a_in} {a_board} và {b_in} {b_board}")
+    return (f"2 dây {a_pin} và {b_pin} đang cắm TRÁO CHỖ nhau ({a_pin} phải vào {a_in}, {b_pin} phải vào {b_in}).\n"
+            f"      SỬA: tắt công tắc động cơ, rút 2 đầu dây đang cắm ở chân {where}, ĐỔI CHỖ cho nhau "
+            f"(không cần hàn), rồi chạy lại lệnh này.")
+
+
 def _enc_verdict(rpm: float, driven: bool) -> str:
     a = abs(rpm)
     if driven:
@@ -259,6 +297,16 @@ def cmd_enc(link, args):
     duty = max(0.1, min(0.6, args.duty))
     duty_all = max(0.0, min(0.6, args.duty_all))
     both = bool(getattr(args, "both", False))
+    guide = bool(getattr(args, "measure", False))
+    only = getattr(args, "only", None)
+    wheels = list(range(4))
+    if only:
+        names = [w.strip().upper() for w in only.split(",") if w.strip()]
+        bad = [w for w in names if w not in WHEELS]
+        if bad:
+            print(f"--only: không có bánh {', '.join(bad)} (chỉ có {', '.join(WHEELS)})")
+            return
+        wheels = [WHEELS.index(w) for w in names]
     cur = [0.0] * 4
     stop_ev = threading.Event()
 
@@ -282,6 +330,7 @@ def cmd_enc(link, args):
     th.start()
     pm = PiPowerMonitor()
     rows = []
+    pairs = []
     all_avg = None
     try:
         print("Robot phải KÊ LÊN, 4 bánh không chạm sàn. Tay đặt sẵn ở công tắc động cơ.")
@@ -293,11 +342,13 @@ def cmd_enc(link, args):
         for k in range(4):
             if abs(still[k]) >= 3:
                 print(f"  !! {WHEELS[k]} báo tốc độ khi đứng yên -> encoder nhiễu")
-        for i in range(4):
+        for i in wheels:
             avgs = []
             for sign in ((1.0, -1.0) if both else (1.0,)):
                 label = "" if not both else (" TIẾN" if sign > 0 else " LÙI")
                 print(f"-> Chạy bánh {WHEELS[i]}{label} ...", flush=True)
+                if guide:
+                    print(_measure_guide(i, sign, duty), flush=True)
                 pm.stage = WHEELS[i]
                 cur[:] = [sign * duty if k == i else 0.0 for k in range(4)]
                 avg = measure(args.seconds)
@@ -307,6 +358,23 @@ def cmd_enc(link, args):
                 print("   tốc độ đo:  " + "  ".join(f"{WHEELS[k]} {avg[k]:+6.1f}" for k in range(4)) + " RPM")
                 time.sleep(1.0)                              # chờ bánh dừng hẳn
             rows.append((i, avgs[0], avgs[1] if both else None))
+        # Bánh chỉ quay 1 chiều: thử CHẠY CÙNG LÚC từng cặp ở chiều hỏng. Cả 2 cùng quay -> 2 dây chiều đó TRÁO CHỖ
+        # (mỗi dây đang kéo chân IN của bánh kia); vẫn đứng im -> dây hở thật.
+        one_dir = [(i, 1.0 if abs(rev[i]) >= 3 else -1.0) for i, avg, rev in rows
+                   if rev is not None and (abs(avg[i]) >= 3) != (abs(rev[i]) >= 3)]
+        for x in range(len(one_dir)):
+            for y in range(x + 1, len(one_dir)):
+                (a, sa), (b, sb) = one_dir[x], one_dir[y]
+                print(f"-> Thử CHẠY CÙNG LÚC {WHEELS[a]} {'TIẾN' if sa > 0 else 'LÙI'} + "
+                      f"{WHEELS[b]} {'TIẾN' if sb > 0 else 'LÙI'} (tìm dây tráo chỗ) ...", flush=True)
+                pm.stage = "CẶP"
+                cur[:] = [sa * duty if k == a else sb * duty if k == b else 0.0 for k in range(4)]
+                pavg = measure(args.seconds)
+                cur[:] = [0.0] * 4
+                pm.stage = "nghỉ"
+                print("   tốc độ đo:  " + "  ".join(f"{WHEELS[k]} {pavg[k]:+6.1f}" for k in range(4)) + " RPM")
+                pairs.append((a, sa, b, sb, pavg))
+                time.sleep(1.0)
         if duty_all > 0:
             print(f"-> Chạy CẢ 4 BÁNH cùng lúc (duty {duty_all:.0%}) – thử nguồn khi tải nặng nhất ...", flush=True)
             pm.stage = "CẢ 4 BÁNH"
@@ -323,6 +391,10 @@ def cmd_enc(link, args):
         pm.stop()
         link.estop(True)                                     # phanh giữ cả 4 bánh
         time.sleep(0.1)
+    swapped = {}
+    for a, sa, b, sb, pavg in pairs:
+        if abs(pavg[a]) >= 3 and abs(pavg[b]) >= 3 and a not in swapped and b not in swapped:
+            swapped[a] = swapped[b] = (a, sa, b, sb)
     print("\nKẾT QUẢ (bánh đang chạy phải có tốc độ hợp lý, 3 bánh còn lại ~0):")
     for i, avg, rev in rows:
         others = [WHEELS[k] for k in range(4) if k != i and (abs(avg[k]) >= 3 or (rev is not None and abs(rev[k]) >= 3))]
@@ -336,18 +408,32 @@ def cmd_enc(link, args):
         print(line)
         if rev is not None:
             f_ok, r_ok = abs(avg[i]) >= 3, abs(rev[i]) >= 3
-            if f_ok and not r_ok:
+            if i in swapped:
+                a, sa, b, sb = swapped[i]
+                print(f"      -> chiều {'TIẾN' if (sa if i == a else sb) > 0 else 'LÙI'} chỉ quay khi chạy CÙNG LÚC với "
+                      f"{WHEELS[b if i == a else a]} -> TRÁO DÂY (xem KẾT LUẬN bên dưới)")
+            elif f_ok and not r_ok:
                 print(f"      -> chỉ hỏng chiều LÙI: đo dây {_dir_path(i, -1.0)} (tắt nguồn, thang bíp – phải BÍP)")
             elif r_ok and not f_ok:
                 print(f"      -> chỉ hỏng chiều TIẾN: đo dây {_dir_path(i, 1.0)} (tắt nguồn, thang bíp – phải BÍP)")
             elif not f_ok and not r_ok:
                 print(f"      -> hỏng CẢ 2 chiều: đo dây {_EN_PATH[i]}, vít {_OUT_PATH[i]} + giắc động cơ, "
                       f"nguồn 12 V / GND của L298N; rồi 2 dây {_IN1_PATH[i]} và {_IN2_PATH[i]}")
+    done = set()
+    for a, sa, b, sb, pavg in pairs:
+        pa, pb = _dir_path(a, sa), _dir_path(b, sb)
+        if swapped.get(a) == (a, sa, b, sb) and (a, b) not in done:
+            done.add((a, b))
+            print(f"  KẾT LUẬN {WHEELS[a]} + {WHEELS[b]}: chạy riêng thì đứng im, chạy CÙNG LÚC thì CẢ 2 quay -> "
+                  + _swap_fix(pa, pb))
+        elif abs(pavg[a]) < 3 and abs(pavg[b]) < 3:
+            print(f"  {WHEELS[a]} + {WHEELS[b]} chạy cùng lúc vẫn đứng im -> KHÔNG phải tráo dây giữa 2 bánh này: "
+                  f"dây {pa} và {pb} HỞ – đo bíp từng dây")
     if all_avg is not None:
         weak = [WHEELS[k] for k in range(4) if abs(all_avg[k]) < 3]
         print(f"  CẢ 4 BÁNH: " + "  ".join(f"{WHEELS[k]} {all_avg[k]:+.1f}" for k in range(4)) + " RPM -> "
               + ("cả 4 encoder có xung" if not weak else f"KHÔNG có xung ở: {', '.join(weak)}"))
-    pm.report(["đứng yên"] + list(WHEELS) + ["CẢ 4 BÁNH"])
+    pm.report(["đứng yên"] + [WHEELS[i] for i in wheels] + ["CẶP", "CẢ 4 BÁNH"])
     print("Đã PHANH 4 bánh. TẮT công tắc động cơ. Nhìn lại: bánh nào KHÔNG quay khi tới lượt -> kiểm tra dây động cơ / L298N.")
 
 
@@ -795,7 +881,10 @@ def main():
     p = sub.add_parser("enc"); p.add_argument("--duty", type=float, default=0.3); p.add_argument("--seconds", type=float, default=2.0)
     p.add_argument("--duty-all", type=float, default=0.5, help="duty lượt chạy cả 4 bánh (0 = bỏ lượt này)")
     p.add_argument("--both", action="store_true",
-                   help="thử mỗi bánh cả 2 chiều TIẾN và LÙI -> chỉ ra dây chiều (IN1..IN4) bị hở")
+                   help="thử mỗi bánh cả 2 chiều TIẾN và LÙI -> chỉ ra dây chiều (IN1..IN4) bị hở / tráo chỗ")
+    p.add_argument("--only", default=None, help="chỉ thử các bánh này, vd FR hoặc RL,RR")
+    p.add_argument("--measure", action="store_true",
+                   help="in điện áp phải đo ở chân L298N trong lúc bánh chạy (dùng kèm --seconds 30)")
     p = sub.add_parser("live"); p.add_argument("--seconds", type=float, default=60.0); p.add_argument("--every", type=float, default=2.0)
     p = sub.add_parser("pattern"); p.add_argument("--speed", type=float, default=0.15)
     p = sub.add_parser("load"); p.add_argument("--speed", type=float, default=0.15)

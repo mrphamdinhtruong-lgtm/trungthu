@@ -108,6 +108,60 @@ def test_enc_both_tests_forward_and_reverse_and_names_direction_wires():
     assert "E,1" in fa.rx_lines
 
 
+def _run_enc_wired(wiring, *extra, timeout=150):
+    import subprocess
+    from robot.fake_arduino import FakeArduino
+    fa = FakeArduino(cfg, fwconfig.config_hash(cfg), wiring=wiring).start()
+    try:
+        r = subprocess.run([sys.executable, str(ROOT / "tools" / "motor_test.py"), "--port", fa.port, "enc",
+                            "--duty-all", "0", "--seconds", "1.0", *extra], input="\n", capture_output=True,
+                           encoding="utf-8", errors="replace", cwd=ROOT, timeout=timeout,
+                           env=dict(os.environ, PYTHONIOENCODING="utf-8"))
+    finally:
+        fa.stop()
+    assert r.returncode == 0, r.stderr[-800:]
+    return r, fa
+
+
+def test_enc_both_finds_swapped_direction_wires_by_running_pair():
+    """Số liệu thật 12/12: RL, RR chỉ quay LÙI. Nếu do 2 dây D13 / A0 cắm tráo IN2 <-> IN3 L298N số 2 thì chạy
+    CÙNG LÚC RL TIẾN + RR TIẾN cả 2 quay -> enc --both phải tự thử cặp này và kết luận TRÁO DÂY (không bắt đo bíp)."""
+    r, fa = _run_enc_wired({"IN2#2": "A0", "IN3#2": "D13"}, "--both")
+    out = r.stdout
+    assert "Thử CHẠY CÙNG LÚC RL TIẾN + RR TIẾN" in out, out
+    assert any(line.startswith("O,0.000,0.000,0.300,0.300") for line in fa.rx_lines)
+    assert "KẾT LUẬN RL + RR" in out and "TRÁO CHỖ" in out, out
+    assert "2 dây D13 và A0" in out and "chân IN2 và IN3 của L298N số 2" in out, out
+    assert "chỉ hỏng chiều TIẾN" not in out, out                      # không bắt đo bíp dây đang tốt
+    assert "E,1" in fa.rx_lines
+
+
+def test_enc_both_reports_open_wires_when_pair_still_dead():
+    """Dây hở thật (không phải tráo): chạy cặp vẫn đứng im -> báo HỞ; FR mất EN -> hỏng CẢ 2 chiều."""
+    r, _ = _run_enc_wired({"IN2#2": None, "IN3#2": None, "ENB#1": None}, "--both")
+    out = r.stdout
+    assert "Thử CHẠY CÙNG LÚC RL TIẾN + RR TIẾN" in out, out
+    assert "KHÔNG phải tráo dây" in out and "D13 → IN2 L298N số 2" in out and "A0 → IN3 L298N số 2" in out, out
+    assert "TRÁO CHỖ" not in out, out
+    fr = [line for line in out.splitlines() if line.startswith("  FR:")][0]
+    assert fr.count("KHÔNG có xung") == 2, out
+    assert "hỏng CẢ 2 chiều: đo dây D6 → ENB L298N số 1" in out, out
+
+
+def test_enc_only_with_measure_guide_runs_one_wheel_and_prints_expected_voltages():
+    """enc --only FR --measure: chỉ chạy bánh FR, in điện áp phải đo ở chân L298N số 1 trong lúc chạy."""
+    r, fa = _run_enc_wired(None, "--only", "FR", "--measure")
+    out = r.stdout
+    assert "-> Chạy bánh FR" in out and "-> Chạy bánh FL" not in out and "-> Chạy bánh RR" not in out, out
+    k = (cfg.PWM_DEADZONE + (255 - cfg.PWM_DEADZONE) * 0.3) / 255.0
+    hi, lo = ("IN4", "IN3") if cfg.MOTOR_INVERT[1] else ("IN3", "IN4")
+    assert "vít GND của L298N số 1" in out and f"chân ENB ≈ {5 * k:.1f} V" in out, out
+    assert f"chân {hi} ≈ 5 V" in out and f"chân {lo} ≈ 0 V" in out and "vít OUT3, que ĐEN vít OUT4" in out, out
+    duties = [line for line in fa.rx_lines if line.startswith("O,")]
+    assert any(line.startswith("O,0.000,0.300,0.000,0.000") for line in duties)
+    assert not any(line.startswith(("O,0.300", "O,0.000,0.000,0.300", "O,0.000,0.000,0.000,0.300")) for line in duties)
+
+
 def test_load_runs_four_moves_closed_loop_and_brakes():
     """motor_test load (trên sàn, có tải): 4 hướng bằng lệnh W vòng kín, in đánh giá lực + nguồn, kết thúc phanh E,1."""
     import subprocess

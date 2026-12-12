@@ -19,9 +19,20 @@ import time
 from typing import List, Optional
 
 
+# Chân firmware (PIN_EN, PIN_IN1, PIN_IN2) và chân vào L298N tương ứng của 4 bánh FL, FR, RL, RR
+_PIN_EN = ("D5", "D6", "D9", "D10")
+_PIN_IN1 = ("D4", "D8", "D12", "A0")
+_PIN_IN2 = ("D7", "D11", "D13", "A1")
+_L298_EN = ("ENA#1", "ENB#1", "ENA#2", "ENB#2")
+_L298_IN1 = ("IN1#1", "IN3#1", "IN1#2", "IN3#2")
+_L298_IN2 = ("IN2#1", "IN4#1", "IN2#2", "IN4#2")
+_WIRING_OK = {**dict(zip(_L298_EN, _PIN_EN)), **dict(zip(_L298_IN1, _PIN_IN1)), **dict(zip(_L298_IN2, _PIN_IN2))}
+
+
 class FakeArduino:
     def __init__(self, cfg, config_hash: str, tau: float = 0.12, drop_after_s: Optional[float] = None,
-                 estop_at_s: Optional[float] = None, vbat: float = 12.3, imu: bool = True):
+                 estop_at_s: Optional[float] = None, vbat: float = 12.3, imu: bool = True,
+                 wiring: Optional[dict] = None):
         import tty
         self.cfg = cfg
         self.hash = config_hash
@@ -42,6 +53,9 @@ class FakeArduino:
         # Giống firmware: LE_COMPASS_ENABLE -> la bàn LE COMPASS V2 qua A4/A5 (WHO_AM_I báo 0, G không cần đứng yên)
         self.le_compass = bool(getattr(cfg, "LE_COMPASS_ENABLE", False)) and not getattr(cfg, "IMU_ENABLE", False)
         self.yaw = 0.0
+        # Giả lập lỗi ĐẤU DÂY Arduino -> L298N (chỉ ở vòng hở): {"IN2#2": "A0", "ENB#1": None, ...}
+        # khóa = chân vào L298N, giá trị = chân Arduino đang nối tới (None = dây hở). Không khai báo = đấu đúng.
+        self.wiring = None if wiring is None else {**_WIRING_OK, **wiring}
         from robot.kinematics import MecanumKinematics
         self._kin = MecanumKinematics.from_config(cfg)
         self.params = {"gie": cfg.SAC_GAMMA_I[0], "taum": cfg.SAC_TAU_M, "kn": cfg.DOB_KN}
@@ -85,6 +99,25 @@ class FakeArduino:
             os.write(self.master, (line + "\n").encode("ascii"))
         except OSError:
             pass
+
+    def _wired_goal(self) -> List[float]:
+        """Tốc độ 4 bánh khi chân Arduino nối tới L298N theo self.wiring (logic chân giống setMotor() firmware).
+        Encoder 1 kênh: dấu tốc độ lấy theo lệnh, độ lớn theo bánh quay thật."""
+        level, pwm = {}, {}
+        for j in range(4):
+            u = self.duty[j] * (-1.0 if self.cfg.MOTOR_INVERT[j] else 1.0)
+            on = abs(u) >= 0.002
+            level[_PIN_IN1[j]] = on and u > 0
+            level[_PIN_IN2[j]] = on and u < 0
+            pwm[_PIN_EN[j]] = abs(u) if on else 0.0
+        goal = []
+        for i in range(4):
+            a = level.get(self.wiring[_L298_IN1[i]], False)
+            b = level.get(self.wiring[_L298_IN2[i]], False)
+            en = pwm.get(self.wiring[_L298_EN[i]], 0.0)
+            mag = en * self.cfg.MOTOR_RPM_NOMINAL if a != b else 0.0
+            goal.append(mag if self.duty[i] >= 0 else -mag)
+        return goal
 
     # ----------------------------------------------------------------
     def _handle(self, line: str) -> None:
@@ -187,6 +220,8 @@ class FakeArduino:
                 self.duty = [0.0] * 4
                 self.open_loop = False
             goal = ([d * self.cfg.MOTOR_RPM_NOMINAL for d in self.duty] if self.open_loop else self.target)
+            if self.open_loop and self.wiring is not None:
+                goal = self._wired_goal()
             a = min(1.0, dt / self.tau)
             for i in range(4):
                 self.rpm[i] += a * (goal[i] - self.rpm[i])
