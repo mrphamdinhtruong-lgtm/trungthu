@@ -262,9 +262,10 @@ ROUTE_HANDOFF_DISTANCE_M = 2.5      # Thấy biển trạm gần hơn khoảng n
 # =====================================================================
 # [H0] CẢM BIẾN HƯỚNG ĐANG LẮP TRÊN ROBOT (chỉ phía Pi – KHÔNG ảnh hưởng firmware / mã băm cấu hình)
 #   "le_compass_v2" : module LE COMPASS V2 (bên trong MPU6050 + STM32), 4 chân GND, +5V, TX, RX = UART.
-#                     TX/RX KHÔNG phải SDA/SCL. Chưa có tài liệu giao thức -> firmware robot CHƯA đọc được:
-#                     robot vẫn chạy nhưng KHÔNG giữ hướng (chỉ cảnh báo, không tạo góc giả).
-#                     Đo baud + khung dữ liệu: ROBOT MENU 10 -> 1 (python tools/le_compass_probe.py).
+#                     TX/RX KHÔNG phải SDA/SCL. Firmware đọc qua A4/A5: hỏi 'z' (115200 8N1), la bàn trả 2 byte
+#                     (số có dấu, 0,1°/đơn vị) – đo trên mạch thật 09/12/2026, xoay robot kiểm tra ĐÚNG CHIỀU.
+#                     Mất la bàn: robot vẫn chạy nhưng KHÔNG giữ hướng (chỉ cảnh báo, không tạo góc giả).
+#                     Đo lại tín hiệu: ROBOT MENU 10 -> 1 (python tools/le_compass_probe.py).
 #   "mpu6050_i2c"   : MPU-6050 trần nối Arduino I2C (SDA -> A4, SCL -> A5), cần IMU_ENABLE = True ở mục [B].
 #   "none"          : không có cảm biến hướng.
 # =====================================================================

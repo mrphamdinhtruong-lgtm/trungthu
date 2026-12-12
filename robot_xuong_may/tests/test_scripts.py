@@ -59,10 +59,11 @@ def test_menu_power_check(tmp_path, val, expect):
 
 def test_menu_runs_tools_and_guards_display(tmp_path):
     proj, env = _fake_project(tmp_path, "0x0")
-    out = _menu(proj, env, "2\n\n3\n\n5\n\n7\n\n42\n\n0\n")
+    out = _menu(proj, env, "2\n\n3\n\n5\n\n7\n\n11\n\n12\n\n42\n\n0\n")
     assert "PYTHON examples/01_xem_camera.py --frames 30" in out
     assert "PYTHON tools/motor_test.py params" in out
-    assert out.count("phải chạy trên MÀN HÌNH Pi") == 2          # mục 3 và 7 cần màn hình
+    assert "PYTHON training/test_model.py" in out                # mục 12 chạy được không cần màn hình
+    assert out.count("phải chạy trên MÀN HÌNH Pi") == 3          # mục 3, 7 và 11 cần màn hình
     assert "Chưa có mục '42'" in out
 
 
@@ -71,7 +72,7 @@ def test_menu_flash_asks_before_flashing(tmp_path):
     out = _menu(proj, env, "8\n\n\n8\nc\n\n0\n")              # lần 1: Enter = hủy; lần 2: c = nạp
     assert "Đã hủy." in out
     assert out.count("PYTHON flash_arduino.py") == 1
-    assert "RÚT ra trước" in out                                  # nhắc rút dây TX la bàn khỏi A4
+    assert "GIỮ NGUYÊN" in out                                    # dây la bàn A4/A5 không rút khi nạp
 
 
 def test_menu_without_install_says_so(tmp_path):

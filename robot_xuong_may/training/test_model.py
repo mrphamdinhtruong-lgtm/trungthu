@@ -52,6 +52,17 @@ def draw(frame, dets, fps, ms):
     return frame
 
 
+def describe(dets) -> list:
+    """Chế độ không màn hình: (lớp, độ tin cậy, khoảng cách ước lượng tới biển trạm hoặc None)."""
+    fn = focal_norm(cfg.CAMERA_VFOV_DEG)
+    out = []
+    for d in dets:
+        station = next((s for s in cfg.STATIONS.values() if s["class"] == d.cls), None)
+        dist = round(fn * station["marker_h_m"] / max(d.h, 1e-3), 2) if station else None
+        out.append((d.cls, round(d.conf, 2), f"~{dist} m" if dist is not None else "-"))
+    return out
+
+
 def iou(a, b) -> float:
     ix = max(0.0, min(a[2], b[2]) - max(a[0], b[0]))
     iy = max(0.0, min(a[3], b[3]) - max(a[1], b[1]))
@@ -190,7 +201,7 @@ def main():
                 if cv2.waitKey(1) & 0xFF == 27:
                     break
             else:
-                print(f"{fps:5.1f} FPS {det.last_ms:5.0f} ms", [(d.cls, round(d.conf, 2)) for d in dets])
+                print(f"{fps:5.1f} FPS {det.last_ms:5.0f} ms", describe(dets))
     except KeyboardInterrupt:
         pass
     finally:

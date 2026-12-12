@@ -189,6 +189,8 @@ while true; do
   echo "   8) NẠP FIRMWARE cho Arduino (Arduino mới / sau khi đổi cấu hình)"
   echo "   9) Chẩn đoán USB / Arduino (khi mục 5 hoặc 8 báo lỗi) – chụp màn hình gửi người viết code"
   echo "  10) THỬ PHẦN CỨNG – Phần 6: la bàn, encoder, chiều quay bánh, SAC-DOB"
+  echo "  11) CHẠY ROBOT THẬT (giao diện – cần màn hình Pi / Screen sharing)"
+  echo "  12) Thử mô hình YOLO bằng camera robot (in tên trạm + khoảng cách, Ctrl+C để dừng)"
   echo "   0) Thoát"
   echo "--------------------------------------------------------------"
   read -r -p "   Gõ SỐ rồi nhấn Enter: " chon
@@ -211,7 +213,7 @@ while true; do
     8)
       echo "Nạp firmware cho Arduino UNO đang cắm USB vào Pi (biên dịch + nạp + kiểm tra, khoảng 1 phút)."
       echo "Tắt robot / các mục khác đang dùng Arduino trước khi nạp."
-      echo "!! Dây TX la bàn LE COMPASS V2 đang cắm vào A4? RÚT ra trước (firmware robot dùng A4/A5 làm I2C)."
+      echo "Dây la bàn LE COMPASS V2 ở A4/A5: GIỮ NGUYÊN (firmware robot đọc la bàn qua A4/A5). Công tắc động cơ để TẮT."
       read -r -p "Gõ  c  rồi Enter để nạp (Enter không để hủy): " xac_nhan
       xac_nhan=$(lam_sach "$xac_nhan")
       if [ "$xac_nhan" = "c" ] || [ "$xac_nhan" = "C" ]; then
@@ -222,8 +224,10 @@ while true; do
       ;;
     9) chan_doan_usb ;;
     10) menu_phan_cung; continue ;;
+    11) if co_man_hinh; then python main.py; else can_man_hinh; fi ;;
+    12) python training/test_model.py ;;
     0|q|Q) exit 0 ;;
-    *) echo "Chưa có mục '$chon' – gõ một số từ 0 đến 10." ;;
+    *) echo "Chưa có mục '$chon' – gõ một số từ 0 đến 12." ;;
   esac
   echo
   read -r -p "Nhấn Enter để quay lại menu..." _
