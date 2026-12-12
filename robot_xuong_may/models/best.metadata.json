@@ -1,0 +1,41 @@
+{
+  "model_version": "tram3_v2_20261212",
+  "format": "onnx",
+  "model_file": "best.onnx",
+  "task": "detect",
+  "names": {
+    "0": "tram_1",
+    "1": "tram_2",
+    "2": "tram_3"
+  },
+  "nc": 3,
+  "imgsz": [
+    416,
+    416
+  ],
+  "input": "RGB, 0..1, NCHW, letterbox (114)",
+  "output": "(1, 4+nc, N): cx, cy, w, h, điểm từng lớp – chưa NMS",
+  "source_weights": "best.pt",
+  "sha256_pt": "4f2f314de6606ace79b20f449d5b25836f46366b544812ad7a754f71cda92ff1",
+  "sha256_onnx": "07143aa814177744b630d812e75520c8a50b4224d4e02530c267180f3e466f1e",
+  "exported_at": "2026-12-12 16:01:32",
+  "ultralytics": "8.4.216",
+  "opset": 12,
+  "train_args": {
+    "model": "/tmp/claude-0/-home-user-trungthu/4dcc5ea1-02f1-5b3e-be01-de8de415b846/scratchpad/runs/tram3_v1/weights/best.pt",
+    "epochs": 16,
+    "imgsz": 416,
+    "batch": 16,
+    "data": "/tmp/claude-0/-home-user-trungthu/4dcc5ea1-02f1-5b3e-be01-de8de415b846/scratchpad/ds_yolo_v2/data.yaml",
+    "patience": 8,
+    "fliplr": 0.0,
+    "mosaic": 1.0
+  },
+  "metrics": {
+    "epoch": 16.0,
+    "metrics/precision(B)": 0.91128,
+    "metrics/recall(B)": 0.90449,
+    "metrics/mAP50(B)": 0.91471,
+    "metrics/mAP50-95(B)": 0.48085
+  }
+}
