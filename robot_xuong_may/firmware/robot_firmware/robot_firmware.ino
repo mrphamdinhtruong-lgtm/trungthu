@@ -92,6 +92,10 @@ static const bool MOTOR_INV[NUM_MOTORS]  = {MOTOR_INVERT_FL, MOTOR_INVERT_FR,
 volatile int32_t encCount[NUM_MOTORS] = {0, 0, 0, 0};
 volatile int8_t encDir[NUM_MOTORS] = {1, 1, 1, 1};   // dấu đếm (encoder chỉ 1 kênh)
 volatile uint8_t lastPinC = 0;
+float dirMinRpm[NUM_MOTORS] = {0, 0, 0, 0};           // tốc độ thấp nhất từ lúc bắt đầu hãm (đoán chiều)
+uint8_t dirRiseCnt[NUM_MOTORS] = {0, 0, 0, 0};        // số chu kỳ liên tiếp tốc độ tăng lại trong lúc hãm
+#define DIR_RISE_RPM   3.0f    // hãm mà tốc độ đo TĂNG hơn đáy quá mức này -> bánh đã qua 0, quay ngược
+#define DIR_RISE_STEPS 2       // ... trong ngần này chu kỳ liên tiếp
 
 void isrEncFL() { encCount[0] += encDir[0]; }
 void isrEncFR() { encCount[1] += encDir[1]; }
@@ -548,13 +552,39 @@ void brakeAll() {
   }
 }
 
-/* Encoder 1 kênh không biết chiều quay -> lấy chiều theo lệnh,
-   nhưng CHỈ đổi chiều khi bánh đã gần dừng (tránh đếm sai lúc đảo chiều). */
-void updateEncoderDir(uint8_t i, float cmd) {
-  int8_t want = (cmd > 0.001f) ? 1 : ((cmd < -0.001f) ? -1 : 0);
-  if (want != 0 && want != encDir[i] &&
-      fabsf(speedN[i]) * RPM_NOMINAL < DIR_SWITCH_RPM) {
-    encDir[i] = want;   // ghi 1 byte – nguyên tử trên AVR
+/* Encoder 1 kênh không biết chiều quay -> đoán chiều theo ĐIỆN ÁP ĐANG ĐẶT vào động cơ (u, sau khi tính xong):
+   - u cùng chiều đếm: giữ nguyên.
+   - u ngược chiều đếm (đang hãm / đảo chiều):
+       + bánh gần dừng (< DIR_SWITCH_RPM)                       -> đổi chiều đếm theo u
+       + tốc độ đo TĂNG lại so với đáy (> DIR_RISE_RPM, 2 chu kỳ) -> bánh đã qua 0 và đang quay theo u -> đổi
+   Điện áp đặt ngược chiều quay thì bánh phải CHẬM lại; chậm lại rồi nhanh lên nghĩa là đã đảo chiều.
+   (Bản cũ lấy chiều theo tốc độ ĐẶT và chỉ đổi khi < 4 RPM: đảo chiều nhanh / hãm quá đà thì tốc độ đo
+   không kịp xuống dưới 4 RPM hoặc tốc độ đặt = 0 -> bánh quay ngược mà vẫn đếm xuôi -> phản hồi dương,
+   bánh chạy hết tốc độ không dừng được.) */
+void updateEncoderDir(uint8_t i, float u) {
+  float s = fabsf(speedN[i]) * RPM_NOMINAL;
+  int8_t want = (u > 0.002f) ? 1 : ((u < -0.002f) ? -1 : 0);   // 0.002 = ngưỡng thả trôi của setMotor
+  if (want == 0 || want == encDir[i]) {
+    dirMinRpm[i] = s;
+    dirRiseCnt[i] = 0;
+    return;
+  }
+  bool flip = false;
+  if (s < DIR_SWITCH_RPM) {
+    flip = true;
+  } else if (s < dirMinRpm[i]) {
+    dirMinRpm[i] = s;
+    dirRiseCnt[i] = 0;
+  } else if (s > dirMinRpm[i] + DIR_RISE_RPM) {
+    if (++dirRiseCnt[i] >= DIR_RISE_STEPS) flip = true;
+  } else {
+    dirRiseCnt[i] = 0;
+  }
+  if (flip) {
+    encDir[i] = want;            // ghi 1 byte – nguyên tử trên AVR
+    speedN[i] = -speedN[i];      // tốc độ lọc đang mang dấu cũ -> đảo theo
+    dirMinRpm[i] = s;
+    dirRiseCnt[i] = 0;
   }
 }
 
@@ -620,11 +650,9 @@ void controlStep() {
       u = sd_clamp(openDuty[i], -1.0f, 1.0f);
       ctrl[i].hold(speedN[i]);
       refN[i] = speedN[i];
-      updateEncoderDir(i, u);
     } else {
       float tgt = sd_clamp(targetRpm[i] * INV_RPM_NOM, -1.0f, 1.0f);
       refN[i] += sd_clamp(tgt - refN[i], -stepMax, stepMax);   // giới hạn gia tốc
-      updateEncoderDir(i, refN[i]);
       bool idle = fabsf(tgt) < 1e-4f && fabsf(refN[i]) < 1e-4f && fabsf(speedN[i]) < idleN;
       if (idle) {
         if (idleCnt[i] < 255) idleCnt[i]++;
@@ -640,6 +668,7 @@ void controlStep() {
     }
     uOut[i] = u;
     setMotor(i, u);
+    updateEncoderDir(i, u);      // chiều đếm theo điện áp vừa đặt (dùng cho chu kỳ sau)
   }
 
   // 5) Debug chi tiết 1 bánh (để vẽ đồ thị trong báo cáo)

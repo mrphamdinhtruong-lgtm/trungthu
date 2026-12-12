@@ -28,7 +28,7 @@ static void uart_out(struct avr_irq_t *irq, uint32_t v, void *p) {
 }
 /* lịch gửi lệnh: (thời điểm, dòng) */
 typedef struct { double t; const char *s; } cmd_t;
-static cmd_t cmds[400]; static int ncmd = 0;
+static cmd_t cmds[800]; static int ncmd = 0;
 static double T0 = 0.0;                          /* lệch thời gian: chờ firmware đo con quay lúc khởi động */
 static void add(double t, const char *s) { cmds[ncmd].t = t + T0; cmds[ncmd].s = s; ncmd++; }
 
@@ -110,7 +110,8 @@ int main(int argc, char **argv) {
   int encv[4] = {1,1,1,1}; double phase[4] = {0}, rpm[4] = {0};
   for (int i = 0; i < 4; i++) avr_raise_irq(enc[i], 1);
   int le_cmp = (argc > 2 && strcmp(argv[2], "--le-compass") == 0);
-  int with_imu = !(argc > 2 && (strcmp(argv[2], "--no-imu") == 0 || le_cmp));
+  int stop_test = (argc > 2 && strcmp(argv[2], "--stop") == 0);   /* bài dừng sau vòng hở / đảo chiều */
+  int with_imu = !(argc > 2 && (strcmp(argv[2], "--no-imu") == 0 || le_cmp || stop_test));
   avr_irq_t *a4 = avr_io_getirq(avr, AVR_IOCTL_IOPORT_GETIRQ('C'), 4);
   if (le_cmp) {
     avr_raise_irq(a4, 1);
@@ -129,6 +130,23 @@ int main(int argc, char **argv) {
   add(0.30, "?");
   static char wbuf[200][32];
   int k = 0;
+  double T_END = 6.2 + T0;
+  if (stop_test) {
+    /* A) như motor_test dir/enc: vòng hở 30% cả 4 bánh 2 s, rồi S và ngừng gửi lệnh (bánh kê, không tải) */
+    for (double t = 0.40; t < 2.40; t += 0.05) add(t, "O,0.3,0.3,0.3,0.3");
+    add(2.45, "S");
+    /* B) vòng kín 60 RPM rồi đặt 0 (robot dừng bình thường) */
+    for (double t = 4.50; t < 5.50; t += 0.05) add(t, "W,60,60,60,60");
+    for (double t = 5.50; t < 6.50; t += 0.05) add(t, "W,0,0,0,0");
+    /* C) đảo chiều đột ngột +60 -> -60, rồi S */
+    for (double t = 6.50; t < 7.30; t += 0.05) add(t, "W,60,-60,60,-60");
+    for (double t = 7.30; t < 8.30; t += 0.05) add(t, "W,-60,60,-60,60");
+    add(8.30, "S");
+    /* D) vòng hở LÙI 30% rồi S */
+    for (double t = 9.50; t < 11.0; t += 0.05) add(t, "O,-0.3,-0.3,-0.3,-0.3");
+    add(11.05, "S");
+    T_END = 13.0;
+  } else {
   for (double t = 0.40; t < 2.40; t += 0.05) { snprintf(wbuf[k], 32, "W,50,50,50,50"); add(t, wbuf[k++]); }
   add(1.00, "D,0"); add(1.25, "D,-1");
   add(2.45, "P,gie,7"); add(2.50, "Q");
@@ -136,10 +154,10 @@ int main(int argc, char **argv) {
   for (double t = 3.60; t < 4.60; t += 0.05) { snprintf(wbuf[k], 32, "W,-40,40,-40,40"); add(t, wbuf[k++]); }
   add(4.10, "E,1"); add(4.70, "E,0"); add(4.75, "S"); add(4.80, "X,bad"); add(4.85, "W,1,2");
   add(5.30, "G");                                   /* đo lại con quay khi đứng yên -> góc về 0 */
-  double T_END = 6.2 + T0;
   if (le_cmp) {                                     /* chạy nhanh 100 RPM để đo số xung encoder bị mất */
     for (double t = 6.30; t < 7.40; t += 0.05) { snprintf(wbuf[k], 32, "W,100,100,100,100"); add(t, wbuf[k++]); }
     T_END = 7.40;
+  }
   }
   for (int i = 1; i < ncmd; i++)                 /* sắp xếp lệnh theo thời gian */
     for (int j = i; j > 0 && cmds[j].t < cmds[j - 1].t; j--) { cmd_t tmp = cmds[j]; cmds[j] = cmds[j - 1]; cmds[j - 1] = tmp; }
@@ -234,7 +252,8 @@ int main(int argc, char **argv) {
       }
     }
     static double lastp = 0;
-    if (t - lastp >= 0.25) { lastp = t; printf("%.3f    [động cơ vật lý RPM: %.1f %.1f %.1f %.1f]\n", t, rpm[0], rpm[1], rpm[2], rpm[3]); }
+    double pstep = stop_test ? 0.05 : 0.25;
+    if (t - lastp >= pstep) { lastp = t; printf("%.3f    [động cơ vật lý RPM: %.1f %.1f %.1f %.1f]\n", t, rpm[0], rpm[1], rpm[2], rpm[3]); }
   }
   if (le_cmp) printf("CMP z=%d rep=%d busy=%d fe=%d jit=%.3f\nCLI_MAX %.1f\nENC edges=%ld lost=%ld\n",
                      n_z, n_rep, n_busy, n_fe, jit, (double)cli_max / 16.0, enc_edges, enc_lost);

@@ -321,3 +321,45 @@ def test_le_compass_timing_and_encoder_safety(cmp_log):
     assert edges > 20000 and lost <= edges * 0.002, (edges, lost)
     rows = telemetry(cmp_log, 7.05, 7.40)                   # W,100 từ 6.30 s
     assert rows and all(94 <= abs(v) <= 106 for _, rpm, _, _, _, _ in rows for v in rpm), rows[-1]
+
+
+# ---------------------------------------------------------------------
+#  ENCODER 1 KÊNH: DỪNG / ĐẢO CHIỀU KHÔNG ĐƯỢC CHẠY MẤT KIỂM SOÁT
+#  (lỗi thật 12/12: motor_test dir chạy vòng hở rồi S -> bánh RR quay ngược hết tốc độ)
+# ---------------------------------------------------------------------
+@pytest.fixture(scope="module")
+def stop_log(built_cmp):
+    return _run(built_cmp, "--stop")
+
+
+def _phys(log, t0, t1):
+    """RPM THẬT của 4 động cơ trong mô hình (dấu theo chân IN, đã qua MOTOR_INVERT)."""
+    rows = []
+    for m in re.finditer(r"^([\d.]+)\s+\[động cơ vật lý RPM: ([-\d. ]+)\]$", log, re.M):
+        t = float(m.group(1))
+        if t0 <= t <= t1:
+            rows.append((t, [float(x) for x in m.group(2).split()]))
+    return rows
+
+
+def test_stop_after_open_loop_does_not_run_away(stop_log):
+    """Như motor_test dir/enc: vòng hở 30% (TIẾN rồi LÙI) cả 4 bánh, gửi S rồi ngừng gửi -> bánh phải ĐỨNG YÊN,
+    không quay ngược lại hết tốc độ (encoder 1 kênh đếm sai chiều -> phản hồi dương)."""
+    for t0, t1 in ((3.2, 4.45), (11.8, 13.0)):
+        rows = _phys(stop_log, t0, t1)
+        assert rows and all(abs(v) < 3 for _, rpm in rows for v in rpm), [r for r in rows if max(map(abs, r[1])) >= 3][:3]
+
+
+def test_closed_loop_stop_and_sudden_reversal_track_then_stop(stop_log):
+    """W,+60 -> W,0: dừng hẳn. W,+60 -> W,-60 đột ngột: bánh phải đảo chiều THẬT và bám -60 (không vọt 105 RPM),
+    rồi S thì dừng hẳn."""
+    assert all(abs(v) < 3 for _, rpm in _phys(stop_log, 6.2, 6.5) for v in rpm)
+    cmd = (-60, 60, -60, 60)
+    rows = telemetry(stop_log, 7.95, 8.28)
+    assert rows and all(abs(m - c) <= 12 for _, rpm, _, _, _, _ in rows for m, c in zip(rpm, cmd)), rows[-1]
+    phys = _phys(stop_log, 7.95, 8.28)
+    for _, rpm in phys:
+        for i, v in enumerate(rpm):
+            want = cmd[i] * (-1 if config.MOTOR_INVERT[i] else 1)
+            assert v * want > 0 and 45 <= abs(v) <= 75, (i, v, want)
+    assert all(abs(v) < 3 for _, rpm in _phys(stop_log, 9.0, 9.5) for v in rpm)

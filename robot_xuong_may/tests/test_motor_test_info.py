@@ -230,3 +230,24 @@ def test_load_flag_separates_crossed_encoder_from_weak_motor():
     assert mt._load_flag(2.56, 100.0) == "MẤT KIỂM SOÁT"     # số liệu thật: encoder RL/RR chéo nhau
     assert mt._load_flag(0.07, 100.0) == "THIẾU LỰC"
     assert mt._load_flag(0.7, 0.0) == "THIẾU LỰC"
+
+
+def test_dir_accepts_vietnamese_answers_brakes_and_prints_one_final_invert_tuple():
+    """Robot thật 12/12: anh Trường gõ 'có' / 'không' (không phải y/n) -> bản cũ bỏ qua, không in cách sửa.
+    Nay nhận c/k/có/không, phanh cứng sau mỗi bánh (E,1 rồi E,0) và in 1 bộ MOTOR_INVERT cuối cùng."""
+    import subprocess
+    from robot.fake_arduino import FakeArduino
+    fa = FakeArduino(cfg, fwconfig.config_hash(cfg)).start()
+    try:
+        r = subprocess.run([sys.executable, str(ROOT / "tools" / "motor_test.py"), "--port", fa.port, "dir"],
+                           input="\ncó\n\nkhông\n\nc\n\nK\n", capture_output=True, encoding="utf-8",
+                           errors="replace", cwd=ROOT, timeout=120, env=dict(os.environ, PYTHONIOENCODING="utf-8"))
+    finally:
+        fa.stop()
+    assert r.returncode == 0, r.stderr[-800:]
+    want = list(cfg.MOTOR_INVERT)
+    want[1] = not want[1]
+    want[3] = not want[3]
+    assert "Bánh quay NGƯỢC: FR, RR" in r.stdout, r.stdout[-1500:]
+    assert f"MOTOR_INVERT = {tuple(want)}" in r.stdout
+    assert fa.rx_lines.count("E,1") >= 4 and "E,0" in fa.rx_lines

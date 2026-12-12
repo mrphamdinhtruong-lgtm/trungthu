@@ -166,34 +166,65 @@ def hold(link, seconds, fn, rate=25.0):
 
 
 # ---------------------------------------------------------------------
+def _yes_no(prompt: str) -> bool:
+    """Hỏi có/không – nhận y/n, c/k, có/không, yes/no (gõ tiếng Việt có dấu hay không đều được)."""
+    while True:
+        a = input(prompt).strip().lower()
+        if a[:1] in ("y", "c"):
+            return True
+        if a[:1] in ("n", "k"):
+            return False
+        print("      (gõ  c = có  hoặc  k = không)")
+
+
+def _brake(link, seconds: float = 0.5) -> None:
+    """Phanh cứng rồi nhả (E,1 -> E,0): bánh đang quay tự do không trôi tiếp, không phụ thuộc vòng điều khiển."""
+    link.estop(True)
+    time.sleep(seconds)
+    link.estop(False)
+    link.stop()
+
+
 def cmd_dir(link, args):
     duty = args.duty
     print(f"Quay từng bánh TIẾN với duty {duty:.0%} trong 2 s. Bánh phải quay theo chiều đưa robot ĐI TỚI.")
-    for i, name in enumerate(WHEELS):
-        input(f"\n>> Nhấn Enter để thử bánh {name} ...")
-        rpms = []
+    print("Đứng SAU robot nhìn về đầu robot: mép TRÊN bánh chạy RA XA mình = TIẾN.")
+    inv = list(cfg.MOTOR_INVERT)
+    wrong = []
+    try:
+        for i, name in enumerate(WHEELS):
+            input(f"\n>> Nhấn Enter để thử bánh {name} ...")
+            rpms = []
 
-        def f(t, i=i):
-            d = [0.0] * 4
-            d[i] = duty
-            link.send_open_loop(d)
-            if t > 1.0:
-                rpms.append(link.telemetry.rpm[i])
-        hold(link, 2.0, f)
-        link.stop()
-        avg = sum(rpms) / max(1, len(rpms))
-        others = [abs(x) for k, x in enumerate(link.telemetry.rpm) if k != i]
-        print(f"   {name}: tốc độ đo trung bình {avg:+.1f} RPM")
-        if abs(avg) < 3:
-            print("   !! Không đo được tốc độ: kiểm tra dây encoder (VCC 5V, GND, kênh A) và chân Arduino")
-        ans = input("   Bánh có quay theo chiều TIẾN không? [y/n]: ").strip().lower()
-        if ans == "n":
-            inv = list(cfg.MOTOR_INVERT)
-            inv[i] = not inv[i]
-            print(f"   -> Sửa robot/config.py: MOTOR_INVERT = {tuple(inv)}  rồi chạy lại flash_arduino.py")
-        if max(others, default=0) > 3:
-            print("   !! Bánh khác cũng báo tốc độ -> có thể đấu nhầm encoder giữa các bánh")
-        time.sleep(0.5)
+            def f(t, i=i):
+                d = [0.0] * 4
+                d[i] = duty
+                link.send_open_loop(d)
+                if t > 1.0:
+                    rpms.append(link.telemetry.rpm[i])
+            hold(link, 2.0, f)
+            _brake(link)
+            avg = sum(rpms) / max(1, len(rpms))
+            others = [abs(x) for k, x in enumerate(link.telemetry.rpm) if k != i]
+            print(f"   {name}: tốc độ đo trung bình {avg:+.1f} RPM")
+            if abs(avg) < 3:
+                print("   !! Không đo được tốc độ: kiểm tra dây encoder (VCC 5V, GND, kênh A) và chân Arduino")
+            if not _yes_no("   Bánh có quay theo chiều TIẾN không? [c/k]: "):
+                inv[i] = not inv[i]
+                wrong.append(name)
+            if max(others, default=0) > 3:
+                print("   !! Bánh khác cũng báo tốc độ -> có thể đấu nhầm encoder giữa các bánh")
+            time.sleep(0.3)
+    finally:
+        _brake(link)
+    print("\n" + "=" * 70)
+    if wrong:
+        print(f" Bánh quay NGƯỢC: {', '.join(wrong)}")
+        print(f" Sửa robot/config.py:  MOTOR_INVERT = {tuple(inv)}")
+        print(" rồi nạp lại Arduino (python flash_arduino.py). KHÔNG cần đổi dây đỏ/trắng.")
+    else:
+        print(f" Cả 4 bánh quay ĐÚNG chiều TIẾN – giữ MOTOR_INVERT = {tuple(cfg.MOTOR_INVERT)}")
+    print("=" * 70)
 
 
 def cmd_live(link, args):

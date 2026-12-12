@@ -49,7 +49,8 @@ HW_WATCHDOG = True                  # Bật watchdog phần cứng AVR (treo ch�
 # Bên phải lắp đối xứng bên trái nên chiều đảo ngược nhau. Kiểm tra bằng: python tools/motor_test.py enc --duty-all 0
 # Robot thật 10/12/2026 (đỏ M1 -> OUT1/OUT3, trắng M2 -> OUT2/OUT4): FL, RL, RR quay LÙI với bộ cũ
 # (False, True, False, True) -> đảo cả 3; FR (chưa quay được lúc thử) đảo theo đối xứng – cần kiểm tra lại.
-MOTOR_INVERT = (True, False, True, False)
+# 12/12/2026 sau khi lắp lại: motor_test dir -> FL, RL, RR quay TIẾN; FR quay LÙI -> đảo FR.
+MOTOR_INVERT = (True, True, True, False)
 
 PWM_DEADZONE = 28                   # Bù vùng chết PWM (0..255) – động cơ bắt đầu quay từ giá trị này
 PWM_TIMER1_FAST = True              # Đưa PWM chân D9/D10 lên ~980 Hz cho giống D5/D6
