@@ -8,6 +8,7 @@ CÔNG CỤ THỬ ĐỘNG CƠ / CON QUAY / NHẬN DẠNG / CHỈNH SAC-DOB
   python tools/motor_test.py count --turns 10    # quay tay bánh 10 vòng -> kiểm tra GEAR_RATIO
   python tools/motor_test.py live                # quay tay / lay dây: số vòng 4 bánh + nguồn Pi mỗi 2 s (tìm encoder chập chờn)
   python tools/motor_test.py enc                 # CẤP ĐIỆN động cơ (kê robot lên): chạy vòng hở từng bánh, đọc encoder cả 4 bánh
+  python tools/motor_test.py fix --wheel FR     # bánh không quay: giữ bánh chạy, hỏi từng số đo đồng hồ -> chỉ đúng chỗ hỏng
   python tools/motor_test.py pattern             # tiến/lùi/ngang/quay -> kiểm tra lắp con lăn mecanum
   python tools/motor_test.py load --load 25     # TRÊN SÀN có tải: tiến/lùi/trái/phải, đo lực động cơ + lệch hướng + nguồn Pi
   python tools/motor_test.py ident               # đo vùng chết PWM + nhận dạng Kn, tau_n (kê bánh lên)
@@ -435,6 +436,143 @@ def cmd_enc(link, args):
               + ("cả 4 encoder có xung" if not weak else f"KHÔNG có xung ở: {', '.join(weak)}"))
     pm.report(["đứng yên"] + [WHEELS[i] for i in wheels] + ["CẶP", "CẢ 4 BÁNH"])
     print("Đã PHANH 4 bánh. TẮT công tắc động cơ. Nhìn lại: bánh nào KHÔNG quay khi tới lượt -> kiểm tra dây động cơ / L298N.")
+
+
+def _ask_volts(prompt: str):
+    """Hỏi 1 số đo (V). Chấp nhận '1,9' / '1.9V'. 'q' = dừng (trả None)."""
+    while True:
+        try:
+            raw = input(prompt).strip().lower().replace(",", ".").rstrip("v").strip()
+        except EOFError:
+            return None
+        if raw in ("q", "quit", "thoat"):
+            return None
+        try:
+            return float(raw)
+        except ValueError:
+            print("      (nhập 1 con số, vd 1.9 hoặc 0 hoặc 5 – gõ q để dừng)")
+
+
+def _pin_hint(pin: str) -> str:
+    on_board = pin[1:] if pin.startswith("D") else pin
+    side = "hàng chân số 0–13 (cạnh trên)" if pin.startswith("D") else "hàng chân A0–A5 (cạnh dưới)"
+    warn = " – CẨN THẬN: chân 13 nằm SÁT chân GND, không để que chạm 2 chân" if pin == "D13" else ""
+    return f"mối hàn chân in số {on_board} trên Arduino, {side}{warn}"
+
+
+def cmd_fix(link, args):
+    """HƯỚNG DẪN SỬA 1 BÁNH KHÔNG QUAY (robot kê lên): giữ bánh đó chạy liên tục ở chiều hỏng, hỏi lần lượt từng
+    số đo đồng hồ (thang V DC) ở chân L298N / Arduino rồi KẾT LUẬN đúng chỗ hỏng và cách sửa."""
+    import threading
+    name = args.wheel.strip().upper()
+    if name not in WHEELS:
+        print(f"Không có bánh {name} (chỉ có {', '.join(WHEELS)})")
+        return
+    i = WHEELS.index(name)
+    sign = -1.0 if args.rev else 1.0
+    duty = max(0.1, min(0.6, args.duty))
+    dname = "LÙI" if args.rev else "TIẾN"
+    en_pin, en, board = _split_path(_EN_PATH[i])
+    hi_pin, hi, _ = _split_path(_dir_path(i, sign))
+    lo_pin, lo, _ = _split_path(_dir_path(i, -sign))
+    o1, o2 = _OUT_PATH[i].split(" ", 1)[0].split("/")
+    k = _pwm_of(duty) / 255.0
+    cur = [sign * duty if j == i else 0.0 for j in range(4)]
+    stop_ev = threading.Event()
+    t_end = time.monotonic() + 60.0 * args.minutes
+
+    def keep_alive():
+        while not stop_ev.is_set() and time.monotonic() < t_end:
+            link.send_open_loop(list(cur))
+            time.sleep(0.04)
+        link.send_open_loop([0.0] * 4)
+
+    def rpm_now():
+        return abs(link.telemetry.rpm[i])
+
+    def conclude(msg):
+        print("\n" + "=" * 70 + f"\n KẾT LUẬN bánh {name} ({dname}): " + msg + "\n" + "=" * 70)
+
+    print(f"SỬA BÁNH {name} – chiều {dname}. Robot KÊ LÊN, tay xa bánh xe. Đồng hồ để thang V DC (20 V).")
+    print(f"Suốt bài, bánh {name} được lệnh chạy {dname} liên tục (tối đa {args.minutes:g} phút). Gõ q để dừng.")
+    print(f"QUE ĐEN: kẹp/giữ cố định ở vít GND của {board} (vít giữa cụm 3 vít nguồn) cho mọi phép đo dưới đây.")
+    print(f"Hàng chân điều khiển trên L298N có in chữ: ENA · IN1 · IN2 · IN3 · IN4 · ENB")
+    input(">> BẬT công tắc động cơ rồi nhấn Enter...")
+    th = threading.Thread(target=keep_alive, daemon=True)
+    th.start()
+    try:
+        time.sleep(1.5)
+        if rpm_now() >= 3:
+            conclude(f"bánh đang QUAY bình thường ({rpm_now():.0f} RPM) -> lỗi CHẬP CHỜN do tiếp xúc lỏng. "
+                     f"Cắm chặt lại dây {en_pin} → {en}, {hi_pin} → {hi}, {lo_pin} → {lo} và 2 vít {o1}/{o2}, "
+                     f"rồi chạy lại 'enc --both'.")
+            return
+        print(f"\n[Bánh {name} đang được lệnh chạy {dname} mà đứng im – bắt đầu đo]")
+
+        def loose_check(where):
+            if rpm_now() >= 3:
+                conclude(f"bánh vừa QUAY khi anh chạm que ở {where} -> TIẾP XÚC LỎNG đúng chỗ đó: cắm chặt / thay dây.")
+                return True
+            return False
+
+        v = _ask_volts(f"  1) Que ĐỎ chạm chân {en} của {board}. Đồng hồ hiện bao nhiêu V? (đúng ≈ {5 * k:.1f}): ")
+        if v is None or loose_check(f"chân {en}"):
+            return
+        if v < 0.5:
+            v2 = _ask_volts(f"     -> Thấp. Que ĐỎ chạm {_pin_hint(en_pin)}. Bao nhiêu V? (đúng ≈ {5 * k:.1f}): ")
+            if v2 is None:
+                return
+            if v2 >= 0.5:
+                conclude(f"Arduino CÓ ra tín hiệu ở chân {en_pin} mà chân {en} không có -> DÂY {en_pin} → {en} đứt hoặc "
+                         f"cắm nhầm sang chân 5V bên cạnh (cặp chân jumper cũ). SỬA: tắt nguồn, thay sợi dây mới, "
+                         f"cắm ĐÚNG chân có in chữ {en}.")
+            else:
+                conclude(f"chân {en_pin} của Arduino KHÔNG ra tín hiệu -> mối hàn chân {en_pin} hở / chạm chân bên cạnh. "
+                         f"SỬA: rút USB, tháo chip, soi mối hàn chân {en_pin}, hút thiếc chỗ dính sang chân bên cạnh, hàn lại.")
+            return
+        hint13 = "  (Mẹo: lúc này đèn L trên Arduino phải SÁNG)" if hi_pin == "D13" else ""
+        print(f"     OK – chân {en} có tín hiệu.{hint13}")
+        v = _ask_volts(f"  2) Que ĐỎ chạm chân {hi} của {board}. Bao nhiêu V? (đúng ≈ 5): ")
+        if v is None or loose_check(f"chân {hi}"):
+            return
+        if v < 3.0:
+            v2 = _ask_volts(f"     -> Thấp. Que ĐỎ chạm {_pin_hint(hi_pin)}. Bao nhiêu V? (đúng ≈ 5): ")
+            if v2 is None:
+                return
+            if v2 >= 3.0:
+                conclude(f"Arduino CÓ ra 5 V ở chân {hi_pin} mà chân {hi} không có -> DÂY {hi_pin} → {hi} đứt hoặc cắm "
+                         f"nhầm chân. SỬA: tắt nguồn, thay sợi dây mới, cắm ĐÚNG chân có in chữ {hi}.")
+            else:
+                conclude(f"chân {hi_pin} của Arduino KHÔNG lên 5 V -> mối hàn chân {hi_pin} chạm GND / chân bên cạnh "
+                         f"hoặc hở. SỬA: rút USB, tháo chip, soi mối hàn chân {hi_pin}, hút thiếc chỗ dính, hàn lại.")
+            return
+        print(f"     OK – chân {hi} có 5 V.")
+        v = _ask_volts(f"  3) Que ĐỎ chạm chân {lo} của {board}. Bao nhiêu V? (đúng ≈ 0): ")
+        if v is None or loose_check(f"chân {lo}"):
+            return
+        if v > 1.0:
+            conclude(f"chân {lo} đang có điện (phải 0 V) -> dây {lo_pin} → {lo} cắm nhầm / chạm chân bên cạnh, hoặc 2 dây "
+                     f"IN đang tráo chỗ. SỬA: tắt nguồn, rút ra cắm lại đúng: {hi_pin} → {hi}, {lo_pin} → {lo}.")
+            return
+        print(f"     OK – chân {lo} ≈ 0 V. Tín hiệu điều khiển vào L298N ĐÃ ĐÚNG.")
+        v = _ask_volts(f"  4) Que ĐỎ chạm vít {o1}, que ĐEN chuyển sang vít {o2}. Bao nhiêu V? (đúng ≈ {k * 10:.0f} trở lên): ")
+        if v is None or loose_check(f"vít {o1}/{o2}"):
+            return
+        if abs(v) < 1.5:
+            conclude(f"tín hiệu vào {board} đã đúng ({en}, {hi}, {lo}) mà {o1}/{o2} KHÔNG ra điện -> kênh này của "
+                     f"{board} HỎNG (IC L298 / mạch). SỬA: thay module {board} (giữ nguyên thứ tự dây).")
+        else:
+            conclude(f"{board} ĐÃ ra điện ở {o1}/{o2} ({v:.1f} V) mà bánh đứng im -> đường từ vít {o1}/{o2} tới động cơ "
+                     f"bị HỞ. SỬA: tắt nguồn, siết lại 2 vít (vít phải kẹp vào lõi đồng, không kẹp vỏ nhựa), cắm chặt "
+                     f"giắc 6 chân ở đuôi động cơ {name}; rút 2 dây khỏi vít đo điện trở 2 dây đó phải 2–10 Ω "
+                     f"(OL = dây / động cơ đứt).")
+    finally:
+        cur[:] = [0.0] * 4
+        stop_ev.set()
+        th.join()
+        link.estop(True)
+        time.sleep(0.1)
+        print("Đã PHANH. TẮT công tắc động cơ.")
 
 
 def cmd_count(link, args):
@@ -885,6 +1023,10 @@ def main():
     p.add_argument("--only", default=None, help="chỉ thử các bánh này, vd FR hoặc RL,RR")
     p.add_argument("--measure", action="store_true",
                    help="in điện áp phải đo ở chân L298N trong lúc bánh chạy (dùng kèm --seconds 30)")
+    p = sub.add_parser("fix", help="hướng dẫn đo-sửa 1 bánh không quay")
+    p.add_argument("--wheel", required=True, help="FL / FR / RL / RR")
+    p.add_argument("--rev", action="store_true", help="sửa chiều LÙI (mặc định chiều TIẾN)")
+    p.add_argument("--duty", type=float, default=0.3); p.add_argument("--minutes", type=float, default=10.0)
     p = sub.add_parser("live"); p.add_argument("--seconds", type=float, default=60.0); p.add_argument("--every", type=float, default=2.0)
     p = sub.add_parser("pattern"); p.add_argument("--speed", type=float, default=0.15)
     p = sub.add_parser("load"); p.add_argument("--speed", type=float, default=0.15)
@@ -903,7 +1045,7 @@ def main():
 
     link = connect(args.port, allow_sniffer=(args.cmd == "params"))
     try:
-        {"dir": cmd_dir, "count": cmd_count, "live": cmd_live, "enc": cmd_enc, "pattern": cmd_pattern, "load": cmd_load, "ident": cmd_ident,
+        {"dir": cmd_dir, "count": cmd_count, "live": cmd_live, "enc": cmd_enc, "fix": cmd_fix, "pattern": cmd_pattern, "load": cmd_load, "ident": cmd_ident,
          "step": cmd_step, "tune": cmd_tune, "params": cmd_params, "imu": cmd_imu}[args.cmd](link, args)
     except KeyboardInterrupt:
         print("\nDừng.")

@@ -162,6 +162,44 @@ def test_enc_only_with_measure_guide_runs_one_wheel_and_prints_expected_voltages
     assert not any(line.startswith(("O,0.300", "O,0.000,0.000,0.300", "O,0.000,0.000,0.000,0.300")) for line in duties)
 
 
+def _run_fix(wiring, inputs, *extra):
+    import subprocess
+    from robot.fake_arduino import FakeArduino
+    fa = FakeArduino(cfg, fwconfig.config_hash(cfg), wiring=wiring).start()
+    try:
+        r = subprocess.run([sys.executable, str(ROOT / "tools" / "motor_test.py"), "--port", fa.port, "fix", *extra],
+                           input=inputs, capture_output=True, encoding="utf-8", errors="replace", cwd=ROOT,
+                           timeout=90, env=dict(os.environ, PYTHONIOENCODING="utf-8"))
+    finally:
+        fa.stop()
+    assert r.returncode == 0, r.stderr[-800:]
+    return r.stdout, fa
+
+
+def test_fix_wizard_finds_broken_direction_wire_from_meter_readings():
+    """fix --wheel RL (thật 12/12: RL chỉ hỏng chiều TIẾN): EN đúng, IN2 L298N = 0 V, mối hàn chân 13 = 5 V
+    -> kết luận DÂY D13 → IN2 đứt; bánh RL được giữ chạy TIẾN vòng hở trong lúc đo, kết thúc phanh."""
+    out, fa = _run_fix({"IN2#2": None}, "\n1,9\n0\n5\n", "--wheel", "RL")
+    hi = "IN2" if cfg.MOTOR_INVERT[2] else "IN1"
+    assert f"chân {hi} của L298N số 2" in out and "mối hàn chân in số 13" in out and "SÁT chân GND" in out, out
+    assert "KẾT LUẬN bánh RL (TIẾN)" in out and f"DÂY D13 → {hi} đứt" in out, out
+    assert any(line.startswith("O,0.000,0.000,0.300,0.000") for line in fa.rx_lines)
+    assert "E,1" in fa.rx_lines
+
+
+def test_fix_wizard_blames_l298n_channel_when_inputs_ok_but_no_output():
+    out, _ = _run_fix({"ENB#1": None}, "\n1.9\n5\n0\n0\n", "--wheel", "FR")
+    assert "vít GND của L298N số 1" in out and "vít OUT3, que ĐEN chuyển sang vít OUT4" in out, out
+    assert "Tín hiệu điều khiển vào L298N ĐÃ ĐÚNG" in out and "kênh này của L298N số 1 HỎNG" in out, out
+
+
+def test_fix_wizard_reports_motor_line_open_and_detects_spinning_wheel():
+    out, _ = _run_fix({"ENB#1": None}, "\n2\n5\n0\n4.5\n", "--wheel", "FR")
+    assert "ĐÃ ra điện ở OUT3/OUT4 (4.5 V)" in out and "giắc 6 chân ở đuôi động cơ FR" in out, out
+    out, _ = _run_fix(None, "\n", "--wheel", "FL")          # đấu đúng: bánh quay ngay -> lỗi chập chờn
+    assert "đang QUAY bình thường" in out and "CHẬP CHỜN" in out, out
+
+
 def test_load_runs_four_moves_closed_loop_and_brakes():
     """motor_test load (trên sàn, có tải): 4 hướng bằng lệnh W vòng kín, in đánh giá lực + nguồn, kết thúc phanh E,1."""
     import subprocess
