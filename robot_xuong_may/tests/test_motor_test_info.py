@@ -76,6 +76,38 @@ def test_enc_runs_each_wheel_open_loop_and_brakes():
     assert "E,1" in fa.rx_lines
 
 
+def test_enc_both_tests_forward_and_reverse_and_names_direction_wires():
+    """enc --both: mỗi bánh chạy TIẾN rồi LÙI (duty âm), in kết quả 2 chiều; tra đúng dây chiều theo MOTOR_INVERT."""
+    import subprocess
+    from robot.fake_arduino import FakeArduino
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("motor_test_mod", ROOT / "tools" / "motor_test.py")
+    mt = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mt)
+    inv = cfg.MOTOR_INVERT
+    for i in range(4):                                      # tiến (+) và lùi (-) luôn là 2 dây khác nhau của cùng bánh
+        fwd, rev = mt._dir_path(i, 1.0), mt._dir_path(i, -1.0)
+        assert {fwd, rev} == {mt._IN1_PATH[i], mt._IN2_PATH[i]}
+        assert fwd == (mt._IN2_PATH[i] if inv[i] else mt._IN1_PATH[i])
+    fa = FakeArduino(cfg, fwconfig.config_hash(cfg)).start()
+    try:
+        r = subprocess.run([sys.executable, str(ROOT / "tools" / "motor_test.py"), "--port", fa.port, "enc",
+                            "--both", "--duty-all", "0", "--seconds", "1.0"], input="\n", capture_output=True,
+                           encoding="utf-8", errors="replace", cwd=ROOT, timeout=120,
+                           env=dict(os.environ, PYTHONIOENCODING="utf-8"))
+    finally:
+        fa.stop()
+    assert r.returncode == 0, r.stderr[-800:]
+    for w in ("FL", "FR", "RL", "RR"):
+        assert f"-> Chạy bánh {w} TIẾN" in r.stdout and f"-> Chạy bánh {w} LÙI" in r.stdout, r.stdout
+    assert r.stdout.count("|  LÙI") == 4 and "hỏng" not in r.stdout, r.stdout
+    duties = [line for line in fa.rx_lines if line.startswith("O,")]
+    assert any(line.startswith("O,-0.300,0.000,0.000,0.000") for line in duties)
+    assert any(line.startswith("O,0.000,0.000,0.000,-0.300") for line in duties)
+    assert not any(line.startswith("O,0.500") for line in duties)          # --duty-all 0: bỏ lượt cả 4 bánh
+    assert "E,1" in fa.rx_lines
+
+
 def test_load_runs_four_moves_closed_loop_and_brakes():
     """motor_test load (trên sàn, có tải): 4 hướng bằng lệnh W vòng kín, in đánh giá lực + nguồn, kết thúc phanh E,1."""
     import subprocess

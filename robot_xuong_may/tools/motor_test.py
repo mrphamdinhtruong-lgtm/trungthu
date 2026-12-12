@@ -227,6 +227,19 @@ def cmd_live(link, args):
         print(f"  {WHEELS[i]}: {revs[i]:.2f} vòng -> {verdict}")
 
 
+# Chân điều khiển từng bánh (giống firmware: PIN_EN, PIN_IN1, PIN_IN2) – dùng để chỉ đúng dây cần đo
+_EN_PATH = ("D5 → ENA L298N số 1", "D6 → ENB L298N số 1", "D9 → ENA L298N số 2", "D10 → ENB L298N số 2")
+_IN1_PATH = ("D4 → IN1 L298N số 1", "D8 → IN3 L298N số 1", "D12 → IN1 L298N số 2", "A0 → IN3 L298N số 2")
+_IN2_PATH = ("D7 → IN2 L298N số 1", "D11 → IN4 L298N số 1", "D13 → IN2 L298N số 2", "A1 → IN4 L298N số 2")
+_OUT_PATH = ("OUT1/OUT2 L298N số 1", "OUT3/OUT4 L298N số 1", "OUT1/OUT2 L298N số 2", "OUT3/OUT4 L298N số 2")
+
+
+def _dir_path(i: int, sign: float) -> str:
+    """Dây chiều được kéo lên 5 V khi bánh i chạy theo dấu `sign` (+ = tiến) – theo MOTOR_INVERT đã nạp."""
+    u = sign * (-1.0 if cfg.MOTOR_INVERT[i] else 1.0)
+    return _IN1_PATH[i] if u > 0 else _IN2_PATH[i]
+
+
 def _enc_verdict(rpm: float, driven: bool) -> str:
     a = abs(rpm)
     if driven:
@@ -245,6 +258,7 @@ def cmd_enc(link, args):
     import threading
     duty = max(0.1, min(0.6, args.duty))
     duty_all = max(0.0, min(0.6, args.duty_all))
+    both = bool(getattr(args, "both", False))
     cur = [0.0] * 4
     stop_ev = threading.Event()
 
@@ -280,15 +294,19 @@ def cmd_enc(link, args):
             if abs(still[k]) >= 3:
                 print(f"  !! {WHEELS[k]} báo tốc độ khi đứng yên -> encoder nhiễu")
         for i in range(4):
-            print(f"-> Chạy bánh {WHEELS[i]} ...", flush=True)
-            pm.stage = WHEELS[i]
-            cur[:] = [duty if k == i else 0.0 for k in range(4)]
-            avg = measure(args.seconds)
-            cur[:] = [0.0] * 4
-            pm.stage = "nghỉ"
-            rows.append((i, avg))
-            print("   tốc độ đo:  " + "  ".join(f"{WHEELS[k]} {avg[k]:+6.1f}" for k in range(4)) + " RPM")
-            time.sleep(1.0)                                  # chờ bánh dừng hẳn
+            avgs = []
+            for sign in ((1.0, -1.0) if both else (1.0,)):
+                label = "" if not both else (" TIẾN" if sign > 0 else " LÙI")
+                print(f"-> Chạy bánh {WHEELS[i]}{label} ...", flush=True)
+                pm.stage = WHEELS[i]
+                cur[:] = [sign * duty if k == i else 0.0 for k in range(4)]
+                avg = measure(args.seconds)
+                cur[:] = [0.0] * 4
+                pm.stage = "nghỉ"
+                avgs.append(avg)
+                print("   tốc độ đo:  " + "  ".join(f"{WHEELS[k]} {avg[k]:+6.1f}" for k in range(4)) + " RPM")
+                time.sleep(1.0)                              # chờ bánh dừng hẳn
+            rows.append((i, avgs[0], avgs[1] if both else None))
         if duty_all > 0:
             print(f"-> Chạy CẢ 4 BÁNH cùng lúc (duty {duty_all:.0%}) – thử nguồn khi tải nặng nhất ...", flush=True)
             pm.stage = "CẢ 4 BÁNH"
@@ -306,12 +324,25 @@ def cmd_enc(link, args):
         link.estop(True)                                     # phanh giữ cả 4 bánh
         time.sleep(0.1)
     print("\nKẾT QUẢ (bánh đang chạy phải có tốc độ hợp lý, 3 bánh còn lại ~0):")
-    for i, avg in rows:
-        others = [WHEELS[k] for k in range(4) if k != i and abs(avg[k]) >= 3]
-        line = f"  {WHEELS[i]}: {avg[i]:+6.1f} RPM -> {_enc_verdict(avg[i], True)}"
+    for i, avg, rev in rows:
+        others = [WHEELS[k] for k in range(4) if k != i and (abs(avg[k]) >= 3 or (rev is not None and abs(rev[k]) >= 3))]
+        if rev is None:
+            line = f"  {WHEELS[i]}: {avg[i]:+6.1f} RPM -> {_enc_verdict(avg[i], True)}"
+        else:
+            line = (f"  {WHEELS[i]}: TIẾN {abs(avg[i]):5.1f} RPM -> {_enc_verdict(avg[i], True).split(' (')[0]}"
+                    f"  |  LÙI {abs(rev[i]):5.1f} RPM -> {_enc_verdict(rev[i], True).split(' (')[0]}")
         if others:
             line += f" | bánh khác cũng báo tốc độ: {', '.join(others)} (nhiễu / đấu chéo encoder)"
         print(line)
+        if rev is not None:
+            f_ok, r_ok = abs(avg[i]) >= 3, abs(rev[i]) >= 3
+            if f_ok and not r_ok:
+                print(f"      -> chỉ hỏng chiều LÙI: đo dây {_dir_path(i, -1.0)} (tắt nguồn, thang bíp – phải BÍP)")
+            elif r_ok and not f_ok:
+                print(f"      -> chỉ hỏng chiều TIẾN: đo dây {_dir_path(i, 1.0)} (tắt nguồn, thang bíp – phải BÍP)")
+            elif not f_ok and not r_ok:
+                print(f"      -> hỏng CẢ 2 chiều: đo dây {_EN_PATH[i]}, vít {_OUT_PATH[i]} + giắc động cơ, "
+                      f"nguồn 12 V / GND của L298N; rồi 2 dây {_IN1_PATH[i]} và {_IN2_PATH[i]}")
     if all_avg is not None:
         weak = [WHEELS[k] for k in range(4) if abs(all_avg[k]) < 3]
         print(f"  CẢ 4 BÁNH: " + "  ".join(f"{WHEELS[k]} {all_avg[k]:+.1f}" for k in range(4)) + " RPM -> "
@@ -763,6 +794,8 @@ def main():
     p = sub.add_parser("count"); p.add_argument("--wheel", type=int, default=0); p.add_argument("--turns", type=int, default=10)
     p = sub.add_parser("enc"); p.add_argument("--duty", type=float, default=0.3); p.add_argument("--seconds", type=float, default=2.0)
     p.add_argument("--duty-all", type=float, default=0.5, help="duty lượt chạy cả 4 bánh (0 = bỏ lượt này)")
+    p.add_argument("--both", action="store_true",
+                   help="thử mỗi bánh cả 2 chiều TIẾN và LÙI -> chỉ ra dây chiều (IN1..IN4) bị hở")
     p = sub.add_parser("live"); p.add_argument("--seconds", type=float, default=60.0); p.add_argument("--every", type=float, default=2.0)
     p = sub.add_parser("pattern"); p.add_argument("--speed", type=float, default=0.15)
     p = sub.add_parser("load"); p.add_argument("--speed", type=float, default=0.15)
