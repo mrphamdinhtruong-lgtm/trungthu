@@ -172,7 +172,8 @@ ROUTE_LOOP = True                   # True: hết trạm 3 quay lại trạm 1 (
 # =====================================================================
 # [F] DẪN HƯỚNG BẰNG THỊ GIÁC (visual servoing)
 # =====================================================================
-STATION_CONF = 0.55                 # Ngưỡng tin cậy để công nhận biển báo trạm
+STATION_CONF = 0.45                 # Ngưỡng tin cậy để công nhận biển báo trạm (thử trụ thật trên Pi: trạm 1 đạt 0,45–0,67;
+                                    # nhầm sang trạm khác cao nhất chỉ 0,21)
 CONFIRM_FRAMES = 3                  # Số khung hình liên tiếp thấy trạm mới chuyển sang tiếp cận
 W_SEARCH = 0.55                     # Tốc độ quay khi tìm trạm (rad/s)
 W_SEARCH_SLOW = 0.20                # Quay chậm khi vừa thoáng thấy trạm (chờ xác nhận)
