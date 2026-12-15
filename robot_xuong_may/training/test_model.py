@@ -6,6 +6,8 @@ THỬ / ĐÁNH GIÁ MÔ HÌNH bằng ĐÚNG CODE NHẬN DIỆN CỦA ROBOT (best
   python training/test_model.py                                    # camera của robot, hiện FPS
   python training/test_model.py --source video_nhom_gui.mp4        # video
   python training/test_model.py --source anh_moi/                  # thư mục ảnh (xem từng ảnh)
+  python training/test_model.py --save-every 1 --conf 0.15        # camera, lưu ảnh có khung mỗi 1 s vào
+                                                                   # logs/camtest/ (xem từ laptop: http.server)
   python training/test_model.py --eval dataset --split test        # ĐÁNH GIÁ có nhãn: đúng / nhầm / bỏ sót
                                                                    # theo từng trạm + logs/eval_*.csv
 
@@ -157,6 +159,8 @@ def main():
     ap.add_argument("--split", default="test")
     ap.add_argument("--imgsz", type=int, default=cfg.YOLO_IMGSZ)
     ap.add_argument("--conf", type=float, default=cfg.YOLO_CONF)
+    ap.add_argument("--save-every", type=float, default=0.0,
+                    help="camera/video: cứ bao nhiêu giây lưu 1 ảnh có vẽ khung vào logs/camtest/ (0 = không lưu)")
     args = ap.parse_args()
 
     import cv2
@@ -186,6 +190,13 @@ def main():
     cam = Camera(cfg.CAMERA_BACKEND, cfg.CAMERA_INDEX, cfg.FRAME_WIDTH, cfg.FRAME_HEIGHT, cfg.CAMERA_FLIP,
                  video_path=None if args.source == "camera" else args.source).start()
     fps, last = 0.0, time.monotonic()
+    save_dir, next_save, saved = None, 0.0, []
+    if args.save_every > 0:
+        save_dir = PROJECT_DIR / cfg.LOG_DIR / "camtest"
+        save_dir.mkdir(parents=True, exist_ok=True)
+        for old in save_dir.glob("*.jpg"):
+            old.unlink()
+        print(f"Lưu ảnh mỗi {args.save_every:g} s vào {save_dir} (giữ 120 ảnh mới nhất, ảnh mới nhất: moi_nhat.jpg)")
     try:
         while True:
             frame, _ = cam.read()
@@ -196,6 +207,15 @@ def main():
             now = time.monotonic()
             fps = 0.9 * fps + 0.1 / max(1e-3, now - last) if fps else 1.0 / max(1e-3, now - last)
             last = now
+            if save_dir is not None and now >= next_save:
+                next_save = now + args.save_every
+                img = draw(frame.copy(), dets, fps, det.last_ms)
+                name = save_dir / time.strftime("%H%M%S.jpg")
+                cv2.imwrite(str(name), img)
+                cv2.imwrite(str(save_dir / "moi_nhat.jpg"), img)
+                saved.append(name)
+                while len(saved) > 120:
+                    saved.pop(0).unlink(missing_ok=True)
             if gui:
                 cv2.imshow("test", draw(frame.copy(), dets, fps, det.last_ms))
                 if cv2.waitKey(1) & 0xFF == 27:
