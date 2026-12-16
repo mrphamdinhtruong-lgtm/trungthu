@@ -162,9 +162,12 @@ OBSTACLE_CLASSES = ("vat_can", "nguoi")
 #               hướng robot lúc bật (đặt robot ở vị trí xuất phát, luôn quay cùng 1 hướng); +90 = quay trái 90°
 STATIONS = {
 #   (kế hoạch ngày 1: chờ 15 s; yêu cầu đề tài ban đầu 20 s -> chỉ sửa wait_s)
-    1: {"class": "tram_1", "name": "TRẠM 1", "wait_s": 15.0, "marker_h_m": 0.20, "search_dir": -1, "heading_deg": None},
-    2: {"class": "tram_2", "name": "TRẠM 2", "wait_s": 15.0, "marker_h_m": 0.20, "search_dir": -1, "heading_deg": None},
-    3: {"class": "tram_3", "name": "TRẠM 3", "wait_s": 15.0, "marker_h_m": 0.20, "search_dir": -1, "heading_deg": None},
+#   marker_h_m = chiều cao CHỮ SỐ in trên trụ (mô hình khoanh chữ số), dùng tính khoảng cách tới trạm.
+#   0,045 = ước lượng từ ảnh hộp carton ~8 cm (chữ số ~4–5 cm) – ĐO LẠI BẰNG THƯỚC! Đặt nhỏ hơn thật -> robot
+#   dừng XA hơn (an toàn); đặt lớn hơn thật -> robot dừng GẦN hơn, có thể chạm trụ.
+    1: {"class": "tram_1", "name": "TRẠM 1", "wait_s": 15.0, "marker_h_m": 0.045, "search_dir": -1, "heading_deg": None},
+    2: {"class": "tram_2", "name": "TRẠM 2", "wait_s": 15.0, "marker_h_m": 0.045, "search_dir": -1, "heading_deg": None},
+    3: {"class": "tram_3", "name": "TRẠM 3", "wait_s": 15.0, "marker_h_m": 0.045, "search_dir": -1, "heading_deg": None},
 }
 ROUTE = (1, 2, 3)                   # Thứ tự đi qua các trạm
 ROUTE_LOOP = True                   # True: hết trạm 3 quay lại trạm 1 (chạy vòng liên tục)

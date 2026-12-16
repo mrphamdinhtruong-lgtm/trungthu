@@ -18,6 +18,8 @@ def make_cfg(**overrides):
     """Bản sao cấu hình (không đụng vào robot/config.py) + ghi đè cho từng test."""
     d = {k: getattr(_config, k) for k in dir(_config) if k.isupper()}
     d["STATIONS"] = {k: dict(v) for k, v in _config.STATIONS.items()}
+    for st in d["STATIONS"].values():          # khung giả trong test tính theo biển cao 0,20 m (không theo trụ thật)
+        st["marker_h_m"] = 0.20
     d.update(overrides)
     return types.SimpleNamespace(**d)
 
