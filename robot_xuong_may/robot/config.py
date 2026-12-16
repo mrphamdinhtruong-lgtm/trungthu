@@ -172,10 +172,10 @@ ROUTE_LOOP = True                   # True: hết trạm 3 quay lại trạm 1 (
 # =====================================================================
 # [F] DẪN HƯỚNG BẰNG THỊ GIÁC (visual servoing)
 # =====================================================================
-STATION_CONF = 0.45                 # Ngưỡng tin cậy để công nhận biển báo trạm (thử trụ thật trên Pi: trạm 1 đạt 0,45–0,67;
-                                    # nhầm sang trạm khác cao nhất chỉ 0,21)
-STATION_CONF_BY_CLASS = {"tram_1": 0.30}   # Ngưỡng riêng: số "1" mảnh, camera robot cho 0,3–0,67 ở 1,3–1,6 m
-                                    # (nhầm trạm khác khi thử trụ thật cao nhất 0,21)
+STATION_CONF = 0.35                 # Ngưỡng tin cậy để công nhận biển báo trạm. Mô hình v4 trên camera robot cho
+                                    # trạm 2: 0,30–0,55, trạm 3 ở xa: 0,25–0,47 (thấp hơn webcam lúc train) -> 0,35;
+                                    # nhầm lẻ tẻ 1 khung bị CONFIRM_FRAMES (3 khung liên tiếp) loại bỏ
+STATION_CONF_BY_CLASS = {"tram_1": 0.30}   # Ngưỡng riêng: số "1" mảnh, mô hình v4 trên camera robot cho 0,30–0,56
 CONFIRM_FRAMES = 3                  # Số khung hình liên tiếp thấy trạm mới chuyển sang tiếp cận
 W_SEARCH = 0.55                     # Tốc độ quay khi tìm trạm (rad/s)
 W_SEARCH_SLOW = 0.20                # Quay chậm khi vừa thoáng thấy trạm (chờ xác nhận)
