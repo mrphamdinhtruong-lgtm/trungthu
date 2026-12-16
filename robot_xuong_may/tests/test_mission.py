@@ -211,3 +211,17 @@ def test_heading_hint_aligns_first(cfg):
     out = m.update(c.tick(), [], yaw_deg=88.0)
     out = m.update(c.tick(), [], yaw_deg=88.0)
     assert out.wz == -cfg.W_SEARCH                       # đã đúng hướng -> quét bình thường
+
+
+def test_station_threshold_per_class(cfg):
+    """Trạm 1 (số "1" mảnh) có ngưỡng riêng thấp hơn; trạm khác vẫn theo STATION_CONF."""
+    cfg.STATION_CONF = 0.45
+    cfg.STATION_CONF_BY_CLASS = {"tram_1": 0.30}
+    m = Mission(cfg)
+    assert m.station_cfg()["class"] == "tram_1"
+    assert m._target_det([station_det("tram_1", conf=0.35)]) is not None
+    assert m._target_det([station_det("tram_1", conf=0.25)]) is None
+    m.route_idx = 1
+    assert m.station_cfg()["class"] == "tram_2"
+    assert m._target_det([station_det("tram_2", conf=0.35)]) is None
+    assert m._target_det([station_det("tram_2", conf=0.50)]) is not None

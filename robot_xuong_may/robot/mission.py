@@ -277,9 +277,10 @@ class Mission:
     # ------------------------------------------------------------------
     def _target_det(self, dets: Sequence[Detection]) -> Optional[Detection]:
         cls = self.station_cfg()["class"]
+        thr = getattr(self.cfg, "STATION_CONF_BY_CLASS", {}).get(cls, self.cfg.STATION_CONF)
         best = None
         for d in dets:
-            if d.cls == cls and d.conf >= self.cfg.STATION_CONF:
+            if d.cls == cls and d.conf >= thr:
                 if best is None or d.conf > best.conf:
                     best = d
         return best

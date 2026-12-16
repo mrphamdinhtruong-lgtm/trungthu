@@ -141,7 +141,7 @@ CAMERA_TILT_DEG = 0.0               # Góc chúc xuống của camera (+ = chúc
 MODEL_PATH = "models/best.onnx"     # best.onnx + best.metadata.json (xuất bằng training/export_model.py)
                                     # cũng nhận best.pt / *_ncnn_model (cần cài ultralytics)
 YOLO_IMGSZ = 416                    # Theo kế hoạch train: ảnh 416 (ONNX tự lấy kích thước trong metadata)
-YOLO_CONF = 0.45                    # Ngưỡng tin cậy chung
+YOLO_CONF = 0.25                    # Ngưỡng lọc của bộ nhận diện (thấp để trạm 1 lọt qua; trạm công nhận theo STATION_CONF)
 YOLO_IOU = 0.50
 
 # Tên & THỨ TỰ lớp phải TRÙNG với training/data.yaml và mô hình nhóm train bàn giao
@@ -174,6 +174,8 @@ ROUTE_LOOP = True                   # True: hết trạm 3 quay lại trạm 1 (
 # =====================================================================
 STATION_CONF = 0.45                 # Ngưỡng tin cậy để công nhận biển báo trạm (thử trụ thật trên Pi: trạm 1 đạt 0,45–0,67;
                                     # nhầm sang trạm khác cao nhất chỉ 0,21)
+STATION_CONF_BY_CLASS = {"tram_1": 0.30}   # Ngưỡng riêng: số "1" mảnh, camera robot cho 0,3–0,67 ở 1,3–1,6 m
+                                    # (nhầm trạm khác khi thử trụ thật cao nhất 0,21)
 CONFIRM_FRAMES = 3                  # Số khung hình liên tiếp thấy trạm mới chuyển sang tiếp cận
 W_SEARCH = 0.55                     # Tốc độ quay khi tìm trạm (rad/s)
 W_SEARCH_SLOW = 0.20                # Quay chậm khi vừa thoáng thấy trạm (chờ xác nhận)
