@@ -8,6 +8,9 @@ THỬ / ĐÁNH GIÁ MÔ HÌNH bằng ĐÚNG CODE NHẬN DIỆN CỦA ROBOT (best
   python training/test_model.py --source anh_moi/                  # thư mục ảnh (xem từng ảnh)
   python training/test_model.py --save-every 1 --conf 0.15        # camera, lưu ảnh có khung mỗi 1 s vào
                                                                    # logs/camtest/ (xem từ laptop: http.server)
+  python training/test_model.py --save-every 0.5 --label tram_1    # THU ẢNH ĐỂ HỌC THÊM: ảnh GỐC (không vẽ khung)
+                                                                   # vào logs/dulieu_pi/tram_1/ – mỗi lần chỉ để
+                                                                   # ĐÚNG 1 trụ của trạm đó trong khung hình
   python training/test_model.py --eval dataset --split test        # ĐÁNH GIÁ có nhãn: đúng / nhầm / bỏ sót
                                                                    # theo từng trạm + logs/eval_*.csv
 
@@ -161,6 +164,8 @@ def main():
     ap.add_argument("--conf", type=float, default=cfg.YOLO_CONF)
     ap.add_argument("--save-every", type=float, default=0.0,
                     help="camera/video: cứ bao nhiêu giây lưu 1 ảnh có vẽ khung vào logs/camtest/ (0 = không lưu)")
+    ap.add_argument("--label", default=None,
+                    help="kèm --save-every: lưu thêm ảnh GỐC vào logs/dulieu_pi/<label>/ (thu dữ liệu học thêm)")
     args = ap.parse_args()
 
     import cv2
@@ -197,6 +202,13 @@ def main():
         for old in save_dir.glob("*.jpg"):
             old.unlink()
         print(f"Lưu ảnh mỗi {args.save_every:g} s vào {save_dir} (giữ 120 ảnh mới nhất, ảnh mới nhất: moi_nhat.jpg)")
+    raw_dir, raw_n = None, 0
+    if save_dir is not None and args.label:
+        raw_dir = PROJECT_DIR / cfg.LOG_DIR / "dulieu_pi" / args.label
+        raw_dir.mkdir(parents=True, exist_ok=True)
+        raw_n = len(list(raw_dir.glob("*.jpg")))
+        print(f"THU DỮ LIỆU '{args.label}': ảnh gốc vào {raw_dir} (đang có {raw_n} ảnh). "
+              f"Chỉ để 1 trụ {args.label} trong khung; đổi khoảng cách 0,5–2,5 m, xoay robot trái/phải.")
     try:
         while True:
             frame, _ = cam.read()
@@ -213,6 +225,12 @@ def main():
                 name = save_dir / time.strftime("%H%M%S.jpg")
                 cv2.imwrite(str(name), img)
                 cv2.imwrite(str(save_dir / "moi_nhat.jpg"), img)
+                if raw_dir is not None:
+                    raw_n += 1
+                    cv2.imwrite(str(raw_dir / time.strftime(f"{args.label}_%H%M%S_{raw_n:04d}.jpg")), frame,
+                                [cv2.IMWRITE_JPEG_QUALITY, 92])
+                    if raw_n % 20 == 0:
+                        print(f"   >> đã thu {raw_n} ảnh {args.label}")
                 saved.append(name)
                 while len(saved) > 120:
                     saved.pop(0).unlink(missing_ok=True)
