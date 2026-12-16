@@ -77,8 +77,32 @@ def parse_args():
     ap.add_argument("--no-compass", action="store_true", help="không dùng góc quay (con quay MPU-6050 / la bàn)")
     ap.add_argument("--no-floor", action="store_true",
                     help="tắt nhận diện sàn (khi thử bằng ảnh/video KHÔNG quay từ camera robot)")
+    ap.add_argument("--speed", type=float, default=1.0,
+                    help="hệ số tốc độ tự hành 0.3–1.0 (vd 0.6 = chậm còn 60 %%, chạy thử trong phòng)")
     ap.add_argument("-v", "--verbose", action="store_true")
     return ap.parse_args()
+
+
+def apply_speed_scale(c, s: float) -> dict:
+    """Giảm tốc độ tự hành theo hệ số s (0.3–1.0). Tốc độ tối thiểu (V_APPROACH_MIN, W_SEARCH_SLOW) giữ nguyên
+    vì thấp hơn nữa bánh không đủ lực quay. Trả về {tên: (cũ, mới)}."""
+    if not 0.3 <= s <= 1.0:
+        raise SystemExit(f"--speed {s}: chỉ nhận 0.3 – 1.0")
+    new = {
+        "V_APPROACH_MAX": max(c.V_APPROACH_MAX * s, c.V_APPROACH_MIN + 0.02),
+        "ROUTE_V": max(c.ROUTE_V * s, c.V_APPROACH_MIN),
+        "DEPART_REVERSE_V": c.DEPART_REVERSE_V * s,
+        "K_VY_CENTER": c.K_VY_CENTER * s,
+        "W_SEARCH": max(c.W_SEARCH * s, c.W_SEARCH_SLOW),
+    }
+    new["W_MAX"] = max(c.W_MAX * s, new["W_SEARCH"])
+    changed = {}
+    for k, v in new.items():
+        old = getattr(c, k)
+        if abs(v - old) > 1e-9:
+            setattr(c, k, round(v, 3))
+            changed[k] = (old, round(v, 3))
+    return changed
 
 
 class RobotApp:
@@ -475,6 +499,10 @@ class RobotApp:
 def main() -> int:
     args = parse_args()
     setup_logging(args.verbose)
+    if args.speed != 1.0:
+        changed = apply_speed_scale(cfg, args.speed)
+        print(f"CHẠY CHẬM {args.speed:.0%}: " + ", ".join(f"{k} {a:g} -> {b:g}" for k, (a, b) in changed.items()),
+              flush=True)
     app = RobotApp(args)
 
     def on_signal(signum, frame):
