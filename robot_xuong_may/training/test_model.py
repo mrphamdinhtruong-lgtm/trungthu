@@ -8,6 +8,8 @@ THỬ / ĐÁNH GIÁ MÔ HÌNH bằng ĐÚNG CODE NHẬN DIỆN CỦA ROBOT (best
   python training/test_model.py --source anh_moi/                  # thư mục ảnh (xem từng ảnh)
   python training/test_model.py --save-every 1 --conf 0.15        # camera, lưu ảnh có khung mỗi 1 s vào
                                                                    # logs/camtest/ (xem từ laptop: http.server)
+  python training/test_model.py --web 8000                         # XEM CAMERA TỪ LAPTOP cùng Wi-Fi: in ra địa chỉ
+                                                                   # http://<IP Pi>:8000 (ảnh trực tiếp + ảnh đã lưu)
   python training/test_model.py --save-every 0.5 --label tram_1    # THU ẢNH ĐỂ HỌC THÊM: ảnh GỐC (không vẽ khung)
                                                                    # vào logs/dulieu_pi/tram_1/ – mỗi lần chỉ để
                                                                    # ĐÚNG 1 trụ của trạm đó trong khung hình
@@ -55,6 +57,62 @@ def draw(frame, dets, fps, ms):
         cv2.putText(frame, txt, (x1, max(15, y1 - 5)), cv2.FONT_HERSHEY_SIMPLEX, 0.55, col, 2)
     cv2.putText(frame, f"{fps:.1f} FPS  {ms:.0f} ms", (10, 25), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 255), 2)
     return frame
+
+
+WEB_INDEX = """<!doctype html><html lang="vi"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Camera robot</title>
+<style>body{margin:0;background:#111;color:#eee;font-family:sans-serif;text-align:center}
+img{max-width:100%;height:auto}a{color:#7cf}#t{padding:6px}</style></head><body>
+<div id="t">Camera robot – ảnh mới nhất (tự cập nhật) · <a href="anh.html">xem tất cả ảnh đã lưu</a></div>
+<img id="i" src="moi_nhat.jpg" alt="camera">
+<script>setInterval(function(){document.getElementById('i').src='moi_nhat.jpg?'+Date.now()},700)</script>
+</body></html>
+"""
+
+
+def write_gallery(save_dir: Path, names) -> None:
+    """anh.html: tất cả ảnh đã lưu (mới nhất trước) – bấm vào ảnh để mở / tải về."""
+    items = "".join(f'<a href="{n.name}"><img src="{n.name}" loading="lazy" title="{n.name}"></a>'
+                    for n in reversed(list(names)))
+    (save_dir / "anh.html").write_text(
+        '<!doctype html><html lang="vi"><head><meta charset="utf-8"><meta name="viewport" '
+        'content="width=device-width,initial-scale=1"><title>Ảnh camera robot</title><style>'
+        'body{margin:0;background:#111;color:#eee;font-family:sans-serif}img{width:320px;max-width:48vw;margin:2px}'
+        'a{color:#7cf}</style></head><body><p>&nbsp;<a href="index.html">← ảnh trực tiếp</a> · bấm ảnh để mở, '
+        'chuột phải → Lưu ảnh</p>' + items + "</body></html>", encoding="utf-8")
+
+
+def start_web(directory: Path, port: int) -> None:
+    """Máy chủ web nhỏ trên Pi để xem camera từ laptop / điện thoại cùng Wi-Fi."""
+    import functools
+    import http.server
+    import socket
+    import subprocess
+    import threading
+
+    class Quiet(http.server.SimpleHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+    handler = functools.partial(Quiet, directory=str(directory))
+    srv = http.server.ThreadingHTTPServer(("0.0.0.0", port), handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    ips = []
+    try:
+        ips = subprocess.run(["hostname", "-I"], capture_output=True, text=True, timeout=2).stdout.split()
+    except Exception:
+        pass
+    if not ips:
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+                s.connect(("10.255.255.255", 1))
+                ips = [s.getsockname()[0]]
+        except Exception:
+            ips = ["<IP của Pi>"]
+    ips = [ip for ip in ips if ":" not in ip] or ips
+    print("XEM CAMERA TRÊN LAPTOP / ĐIỆN THOẠI (cùng Wi-Fi với Pi), mở trình duyệt:")
+    for ip in ips:
+        print(f"    http://{ip}:{port}")
 
 
 def describe(dets) -> list:
@@ -166,6 +224,8 @@ def main():
                     help="camera/video: cứ bao nhiêu giây lưu 1 ảnh có vẽ khung vào logs/camtest/ (0 = không lưu)")
     ap.add_argument("--label", default=None,
                     help="kèm --save-every: lưu thêm ảnh GỐC vào logs/dulieu_pi/<label>/ (thu dữ liệu học thêm)")
+    ap.add_argument("--web", type=int, default=0, metavar="CỔNG",
+                    help="mở trang xem camera cho laptop cùng Wi-Fi (vd --web 8000; tự bật --save-every 1)")
     args = ap.parse_args()
 
     import cv2
@@ -196,12 +256,18 @@ def main():
                  video_path=None if args.source == "camera" else args.source).start()
     fps, last = 0.0, time.monotonic()
     save_dir, next_save, saved = None, 0.0, []
+    if args.web and args.save_every <= 0:
+        args.save_every = 1.0
     if args.save_every > 0:
         save_dir = PROJECT_DIR / cfg.LOG_DIR / "camtest"
         save_dir.mkdir(parents=True, exist_ok=True)
         for old in save_dir.glob("*.jpg"):
             old.unlink()
         print(f"Lưu ảnh mỗi {args.save_every:g} s vào {save_dir} (giữ 120 ảnh mới nhất, ảnh mới nhất: moi_nhat.jpg)")
+        (save_dir / "index.html").write_text(WEB_INDEX, encoding="utf-8")
+        write_gallery(save_dir, [])
+        if args.web:
+            start_web(save_dir, args.web)
     raw_dir, raw_n = None, 0
     if save_dir is not None and args.label:
         raw_dir = PROJECT_DIR / cfg.LOG_DIR / "dulieu_pi" / args.label
@@ -234,6 +300,7 @@ def main():
                 saved.append(name)
                 while len(saved) > 120:
                     saved.pop(0).unlink(missing_ok=True)
+                write_gallery(save_dir, saved)
             if gui:
                 cv2.imshow("test", draw(frame.copy(), dets, fps, det.last_ms))
                 if cv2.waitKey(1) & 0xFF == 27:
