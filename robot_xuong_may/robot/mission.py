@@ -136,6 +136,23 @@ class Mission:
         # tay
         self._manual_cmd = (0.0, 0.0, 0.0)
         self._manual_t = -1e9
+        # chế độ làn thẳng (LANE_MODE): đi thẳng, dừng cạnh từng trụ
+        self._pose = None
+        self._prev_pose = None
+        self._s = 0.0                           # quãng đường tiến cộng dồn theo hướng robot (m)
+        self._last_vx_out = 0.0                 # lệnh tiến lần trước (khi không có odometry)
+        self._lane_s0 = 0.0                     # _s lúc bắt đầu chặng
+        self._lane_sw = 0.0                     # tổng trọng số các lần đo vị trí trụ
+        self._lane_swp = 0.0                    # tổng (trọng số × vị trí trụ theo _s)
+        self._lane_y: Optional[float] = None    # lệch ngang trụ đã lọc (m, dương = bên trái)
+        self._lane_last_x: Optional[float] = None
+        self._lane_remaining: Optional[float] = None
+        self._lane_hdg0: Optional[float] = None  # hướng cần giữ thẳng (độ)
+        self._lane_hdg_src = ""
+
+    @property
+    def lane(self) -> bool:
+        return bool(getattr(self.cfg, "LANE_MODE", False))
 
     # ------------------------------------------------------------------
     # Thông tin trạm
@@ -156,6 +173,7 @@ class Mission:
     def start(self) -> None:
         """START: chạy tự động (từ IDLE / LOST / DONE / MANUAL)."""
         if self.state in (St.IDLE, St.LOST, St.DONE, St.MANUAL):
+            self._lane_hdg0 = None
             if self.state == St.DONE:
                 self.route_idx = 0
             self._beep = "start"
@@ -169,8 +187,21 @@ class Mission:
                     and self.routes.has(self.prev_station, self.target))
 
     def _start_leg(self) -> None:
-        """Bắt đầu chặng tới trạm đích: có lộ trình đã dạy -> FOLLOW, không -> quay tìm biển."""
+        """Bắt đầu chặng tới trạm đích: có lộ trình đã dạy -> FOLLOW, không -> quay tìm biển.
+        Chế độ làn thẳng: luôn SEARCH (bò thẳng tìm trụ kế tiếp)."""
+        if self.lane:
+            self._lane_reset_leg()
+            self._enter(St.SEARCH)
+            return
         self._enter(St.FOLLOW if self.has_route() else St.SEARCH)
+
+    def _lane_reset_leg(self) -> None:
+        self._lane_s0 = self._s
+        self._lane_sw = 0.0
+        self._lane_swp = 0.0
+        self._lane_y = None
+        self._lane_last_x = None
+        self._lane_remaining = None
 
     def consume_route_reset(self) -> bool:
         """Chương trình chính hỏi: có cần nạp/định vị lại lộ trình chặng hiện tại không."""
@@ -259,14 +290,14 @@ class Mission:
         self.route_idx += 1
         self._search_dir_override = None
         if self.route_idx >= len(self.route):
-            if self.cfg.ROUTE_LOOP:
+            if self.cfg.ROUTE_LOOP and not self.lane:     # làn thẳng: trạm 1 đã ở sau lưng -> dừng
                 self.route_idx = 0
                 self.lap += 1
             else:
                 self.route_idx = len(self.route) - 1
                 self._enter(St.DONE)
                 return
-        if self.cfg.DEPART_REVERSE_S > 0:
+        if self.cfg.DEPART_REVERSE_S > 0 and not self.lane:
             self._hold_yaw = yaw
             self._enter(St.DEPART)
         else:
@@ -276,12 +307,15 @@ class Mission:
     # Xử lý kết quả nhận diện
     # ------------------------------------------------------------------
     def _target_det(self, dets: Sequence[Detection]) -> Optional[Detection]:
+        """Biển trạm đích: khung tin cậy nhất; chế độ làn thẳng lấy khung GẦN nhất (to nhất) vì trụ
+        đích luôn là trụ gần nhất phía trước (khung xa hơn cùng lớp thường là trụ sau bị nhận nhầm)."""
         cls = self.station_cfg()["class"]
         thr = getattr(self.cfg, "STATION_CONF_BY_CLASS", {}).get(cls, self.cfg.STATION_CONF)
         best = None
         for d in dets:
             if d.cls == cls and d.conf >= thr:
-                if best is None or d.conf > best.conf:
+                better = d.h > best.h if (best is not None and self.lane) else (best is None or d.conf > best.conf)
+                if better:
                     best = d
         return best
 
@@ -334,6 +368,10 @@ class Mission:
         """Khoảng dừng theo sàn. Gần trạm thì rút ngắn để chân biển / bàn / thùng của
         chính trạm không bị coi là vật cản."""
         d = self.cfg.OBST_STOP_DISTANCE_M
+        if self.lane:
+            if state == St.APPROACH and self._lane_remaining is not None:
+                d = min(d, max(0.25, self._lane_remaining + 0.2))   # chỉ cần sàn trống tới điểm dừng
+            return d
         if state == St.APPROACH and self._station_dist is not None:
             d = min(d, max(0.2, self._station_dist - 0.25))
         if state == St.FOLLOW and self._route is not None and math.isfinite(self._route.remaining):
@@ -399,6 +437,7 @@ class Mission:
         dt = 0.0 if self._last_update is None else clamp(now - self._last_update, 0.0, 0.5)
         self._last_update = now
         faults = faults or {}
+        self._track_travel(pose, dt)
 
         # ---- Lỗi hệ thống (ưu tiên sau dừng khẩn) ----
         if self.state != St.ESTOP:
@@ -417,7 +456,7 @@ class Mission:
         theta = self._motion_theta
         plan_blocked = False
         if (self.state == St.OBSTACLE and ctx in (St.APPROACH, St.FOLLOW) and self._navpts is not None
-                and self.cfg.NAV_AVOID_ENABLE):
+                and self.cfg.NAV_AVOID_ENABLE and not self.lane):
             # đang dừng: còn khe nào đủ rộng để đi tiếp không? -> xét an toàn theo hướng khe đó
             res = self.planner.adjust(0.1, 0.0, 0.0, self._navpts, self._last_desired, self._last_look,
                                       self._free_stop_distance(ctx))
@@ -427,7 +466,7 @@ class Mission:
         lane_d = self.planner.lane_distance(self._navpts, theta)
         moving = self.state == St.OBSTACLE or self._last_trans > 0.02   # quay tại chỗ thì không xét làn
         floor_hit = bool(self.cfg.FLOOR_STOP_ENABLE and self._navpts is not None and moving
-                         and ctx in (St.FOLLOW, St.APPROACH, St.MANUAL)
+                         and (ctx in (St.FOLLOW, St.APPROACH, St.MANUAL) or (self.lane and ctx == St.SEARCH))
                          and (lane_d < self._free_stop_distance(ctx) or plan_blocked))
         if obst is not None or floor_hit:
             self._obst_frames += 1
@@ -457,7 +496,10 @@ class Mission:
             out.beep, self._beep = self._beep, None
         # hướng chuyển động cho lần kiểm tra làn kế tiếp
         self._last_trans = math.hypot(out.vx, out.vy) if out.drive else 0.0
-        if out.drive and out.vx > 0.02:
+        self._last_vx_out = out.vx if out.drive else 0.0
+        if self.lane and out.drive and out.vx > 0.02:
+            self._motion_theta = 0.0            # làn thẳng: đi ngang chỉ để căn chỉnh nhỏ -> xét làn phía trước
+        elif out.drive and out.vx > 0.02:
             self._motion_theta = math.atan2(out.vy, out.vx)
         elif out.drive and abs(out.vy) > 0.02:
             self._motion_theta = math.copysign(math.pi / 2, out.vy)
@@ -515,6 +557,9 @@ class Mission:
         out.level = "warn"
 
     def _do_search(self, out, dets, yaw, dt, blocking):
+        if self.lane:
+            self._do_lane_search(out, dets, yaw, dt, blocking)
+            return
         c = self.cfg
         det = self._target_det(dets)
         out.title = f"ĐANG DI CHUYỂN ĐẾN {self.station_name()}"
@@ -552,6 +597,9 @@ class Mission:
         out.drive = True
 
     def _do_approach(self, out, dets, yaw, dt, blocking):
+        if self.lane:
+            self._do_lane_approach(out, dets, yaw, dt, blocking)
+            return
         c = self.cfg
         det = self._target_det(dets)
         out.title = f"ĐANG DI CHUYỂN ĐẾN {self.station_name()}"
@@ -624,6 +672,125 @@ class Mission:
                 self._search_dir_override = -1 if self._last_ex > 0 else 1
                 self._enter(St.SEARCH)
                 out.subtitle = "Mất dấu biển báo – tìm lại"
+
+    # ------------------------------------------------------------------
+    # Chế độ LÀN THẲNG: trụ thẳng hàng lệch 1 bên, robot đi thẳng và dừng cạnh từng trụ
+    # ------------------------------------------------------------------
+    def _track_travel(self, pose, dt: float) -> None:
+        """Cộng dồn quãng đường TIẾN (theo hướng robot): từ odometry nếu có, không thì từ lệnh."""
+        self._pose = pose
+        if pose is not None:
+            if self._prev_pose is not None:
+                dx, dy = pose[0] - self._prev_pose[0], pose[1] - self._prev_pose[1]
+                self._s += dx * math.cos(pose[2]) + dy * math.sin(pose[2])
+            self._prev_pose = pose
+        else:
+            self._prev_pose = None
+            self._s += self._last_vx_out * dt
+
+    def _lane_wz(self, yaw: Optional[float]) -> float:
+        """Giữ hướng thẳng như lúc nhấn START: la bàn nếu có, không thì góc odometry."""
+        if yaw is not None:
+            h, src = float(yaw), "yaw"
+        elif self._pose is not None:
+            h, src = math.degrees(self._pose[2]), "pose"
+        else:
+            return 0.0
+        if self._lane_hdg0 is None or self._lane_hdg_src != src:
+            self._lane_hdg0, self._lane_hdg_src = h, src
+            return 0.0
+        err = wrap180(self._lane_hdg0 - h)
+        if abs(err) < 1.5:
+            return 0.0
+        lim = self.cfg.LANE_W_MAX
+        return clamp(self.cfg.HEADING_KP * math.radians(err), -lim, lim)
+
+    def _lane_measure(self, det: Detection) -> Tuple[float, bool]:
+        """Đo trụ: X = khoảng cách tiến từ camera, Y = lệch ngang (dương = trái).
+        Vị trí trụ dọc đường đi = _s + X, lấy trung bình có trọng số (đo gần chính xác hơn,
+        khung bị cắt ở mép ảnh thì ít tin). Trả về (X, lệch ngang có dùng được không)."""
+        X = self.distance_from_det(det)
+        edge = det.x1 <= 0.01 or det.x2 >= 0.99 or det.y1 <= 0.01 or det.y2 >= 0.99
+        if self._lane_sw > 0 and abs(self._s + X - self._lane_swp / self._lane_sw) > 0.6:
+            return X, False                     # lệch quá xa vị trí trụ đã ước lượng -> khung nhầm, bỏ
+        w = (0.15 if edge else 1.0) / max(X, 0.3) ** 2
+        self._lane_sw += w
+        self._lane_swp += w * (self._s + X)
+        self._lane_last_x = X
+        if edge or X < 0.25:
+            return X, False
+        Y = X * (0.5 - det.cx) / self.geom.fx
+        a = clamp(self.cfg.TRACK_SMOOTH, 0.0, 0.95)
+        self._lane_y = Y if self._lane_y is None else a * self._lane_y + (1 - a) * Y
+        return X, True
+
+    def _do_lane_search(self, out, dets, yaw, dt, blocking):
+        c = self.cfg
+        det = self._target_det(dets)
+        name = self.station_name()
+        out.title = f"ĐANG DI CHUYỂN ĐẾN {name}"
+        out.level = "move"
+        out.target_det = det
+        out.drive = True
+        self._search_time += dt
+        self._confirm = self._confirm + 1 if det is not None else 0
+        if self._confirm >= c.CONFIRM_FRAMES:
+            self._enter(St.APPROACH)
+            self._do_approach(out, dets, yaw, 0.0, blocking)
+            return
+        if self._search_time > c.SEARCH_TIMEOUT_S:
+            self._enter(St.LOST)
+            self._do_lost(out, dets, yaw, dt, blocking)
+            return
+        went = self._s - self._lane_s0
+        if went < c.LANE_SEARCH_MAX_M:
+            out.vx = c.LANE_SEARCH_V
+            out.subtitle = ("Đã thấy biển báo – đang xác nhận..." if det is not None
+                            else f"Đi thẳng tìm biển báo {name}...")
+        else:
+            out.vx = 0.0
+            out.subtitle = f"Đã đi {went:.1f} m chưa thấy {name} – đứng yên chờ nhận ra biển báo"
+        out.vy = 0.0
+        out.wz = self._lane_wz(yaw)
+
+    def _do_lane_approach(self, out, dets, yaw, dt, blocking):
+        c = self.cfg
+        det = self._target_det(dets)
+        out.title = f"ĐANG DI CHUYỂN ĐẾN {self.station_name()}"
+        out.level = "move"
+        out.target_det = det
+        out.drive = True
+        fresh = False
+        if det is not None:
+            self._last_seen = self._now
+            _, fresh = self._lane_measure(det)
+        if self._lane_sw <= 0:                  # chưa đo được trụ lần nào -> tìm lại
+            self._enter(St.SEARCH)
+            return
+        remaining = self._lane_swp / self._lane_sw - c.LANE_STOP_X_M - self._s
+        self._lane_remaining = remaining
+        out.distance = max(0.0, remaining)
+        if remaining <= 0.02:
+            self._lane_remaining = None
+            self._enter(St.WAIT)
+            self._do_wait(out, dets, yaw, 0.0, blocking)
+            return
+        f = clamp(remaining / max(1e-3, c.LANE_SLOW_M), 0.0, 1.0)
+        v = c.V_APPROACH_MIN + (c.V_APPROACH_MAX - c.V_APPROACH_MIN) * f
+        if det is None and (self._lane_last_x or 0.0) > 1.2:
+            v = c.V_APPROACH_MIN                # mới đo từ xa đã mất dấu -> đi chậm chờ thấy lại
+        vy = 0.0
+        if fresh:
+            err = self._lane_y - (-c.LANE_SIDE * c.LANE_OFFSET_M)
+            vy = clamp(c.LANE_K_Y * err, -c.LANE_VY_MAX, c.LANE_VY_MAX)
+            if abs(err) > 0.08:                 # lệch ngang nhiều -> tiến chậm lại cho kịp căn
+                v = max(c.V_APPROACH_MIN, 0.5 * v)
+        out.vx, out.vy, out.wz = v, vy, self._lane_wz(yaw)
+        if det is not None:
+            side = abs(self._lane_y) if self._lane_y is not None else float("nan")
+            out.subtitle = f"Đi thẳng tới cạnh trạm – còn {remaining:.2f} m, trụ cách ngang {side:.2f} m"
+        else:
+            out.subtitle = f"Trụ đã khuất khỏi camera – đi nốt {remaining:.2f} m theo encoder"
 
     def _to_obstacle(self, out, dets, yaw, blocking, prev: St) -> None:
         """Bộ lái báo không còn khe trống -> dừng, hiển thị GẶP VẬT CẢN."""

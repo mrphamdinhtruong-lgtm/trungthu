@@ -184,8 +184,9 @@ class SimWorld:
                 continue
             if self.rng.random() < self.flicker:
                 continue                                    # mô phỏng nhận diện chập chờn
-            h = self.fy * st["marker_h_m"] / d
-            w = self.fx * st["marker_h_m"] / d
+            z = d * math.cos(b)                             # camera thật: cỡ ảnh tỉ lệ nghịch độ sâu (không phải tầm xa)
+            h = self.fy * st["marker_h_m"] / z
+            w = self.fx * st["marker_h_m"] / z
             cx = 0.5 - (math.tan(b) * self.fx)
             dets.append(Detection(st["class"], 0.85 + 0.1 * self.rng.random(),
                                   clamp(cx - w / 2, 0, 1), clamp(0.5 - h / 2, 0, 1),

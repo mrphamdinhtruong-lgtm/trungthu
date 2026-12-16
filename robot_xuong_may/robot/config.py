@@ -200,6 +200,24 @@ TRACK_SMOOTH = 0.5                  # Lọc làm mượt vị trí biển báo (
 TARGET_LOST_HOLD_S = 0.4            # Mất dấu ngắn: giữ lệnh cũ (giảm tốc) trong thời gian này
 TARGET_LOST_TIMEOUT_S = 1.5         # Mất dấu lâu hơn -> quay lại chế độ tìm trạm
 
+# ---- CHẾ ĐỘ LÀN THẲNG (bật bằng: python main.py --lane) ----
+# Trụ trạm xếp THẲNG HÀNG dọc 1 đường, đặt LỆCH sang 1 bên đường đi của robot. Robot KHÔNG quay đầu:
+# đi thẳng, đi ngang (mecanum) giữ cách trụ LANE_OFFSET_M, dừng CẠNH từng trụ chờ bỏ rác, rồi đi thẳng tiếp
+# ngang qua trụ cũ tới trụ sau. Hết trạm cuối -> HOÀN THÀNH (không quay vòng).
+# Khi trụ đã sát bên (ra khỏi khung camera) robot đi nốt quãng còn lại theo quãng đường đo bằng encoder.
+LANE_MODE = False
+LANE_SIDE = +1                      # +1: trụ ở bên PHẢI đường đi (nhìn theo hướng robot chạy), -1: bên TRÁI
+LANE_OFFSET_M = 0.40                # Khoảng cách ngang từ tâm trụ tới đường giữa robot (m). Robot rộng ~0,34 m
+                                    # -> 0,40 còn hở ~0,19 m giữa thân robot và trụ khi đi ngang qua
+LANE_STOP_X_M = -0.12               # Dừng khi trụ cách CAMERA bao nhiêu mét theo chiều tiến (âm = trụ đã ở SAU camera).
+                                    # -0,12 ≈ trụ ngang giữa thân robot (camera ở mép trước) – ĐO LẠI
+LANE_SEARCH_V = 0.08                # Tốc độ bò thẳng tìm trụ kế tiếp (m/s)
+LANE_SEARCH_MAX_M = 2.5             # Bò quá quãng này chưa thấy trụ -> đứng yên tìm (hết giờ -> KHÔNG TÌM THẤY)
+LANE_VY_MAX = 0.08                  # Tốc độ đi ngang tối đa khi căn khoảng cách tới trụ (m/s)
+LANE_K_Y = 0.6                      # Độ lợi căn ngang (m/s trên 1 m sai lệch)
+LANE_SLOW_M = 0.60                  # Còn quãng này tới điểm dừng thì giảm dần tốc độ về V_APPROACH_MIN
+LANE_W_MAX = 0.30                   # Giới hạn tốc độ quay khi giữ hướng thẳng (rad/s)
+
 DEPART_REVERSE_S = 0.0              # Lùi khỏi trạm trước khi tìm trạm kế (0 = không lùi, camera không thấy phía sau)
 DEPART_REVERSE_V = 0.10             # Tốc độ lùi (m/s)
 

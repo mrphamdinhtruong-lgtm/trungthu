@@ -79,8 +79,29 @@ def parse_args():
                     help="tắt nhận diện sàn (khi thử bằng ảnh/video KHÔNG quay từ camera robot)")
     ap.add_argument("--speed", type=float, default=1.0,
                     help="hệ số tốc độ tự hành 0.3–1.0 (vd 0.6 = chậm còn 60 %%, chạy thử trong phòng)")
+    ap.add_argument("--lane", action="store_true",
+                    help="chế độ LÀN THẲNG: trụ thẳng hàng lệch 1 bên, robot đi thẳng và dừng cạnh từng trụ")
+    ap.add_argument("--lane-side", choices=("phai", "trai"), default=None,
+                    help="trụ ở bên phải / trái đường đi (mặc định theo LANE_SIDE trong config.py)")
+    ap.add_argument("--lane-offset", type=float, default=None,
+                    help="khoảng cách ngang từ tâm trụ tới đường giữa robot, mét (mặc định LANE_OFFSET_M)")
     ap.add_argument("-v", "--verbose", action="store_true")
     return ap.parse_args()
+
+
+def apply_lane(c, side=None, offset=None) -> str:
+    """Bật chế độ làn thẳng; trả về dòng mô tả để in ra."""
+    c.LANE_MODE = True
+    if side is not None:
+        c.LANE_SIDE = 1 if side == "phai" else -1
+    if offset is not None:
+        if not 0.25 <= offset <= 0.8:
+            raise SystemExit(f"--lane-offset {offset}: chỉ nhận 0.25 – 0.8 m")
+        c.LANE_OFFSET_M = float(offset)
+    ben = "PHẢI" if c.LANE_SIDE > 0 else "TRÁI"
+    order = " -> ".join(str(x) for x in c.ROUTE)
+    return (f"CHẾ ĐỘ LÀN THẲNG: trụ ở bên {ben}, cách đường giữa robot {c.LANE_OFFSET_M:.2f} m; "
+            f"đi thẳng qua trạm {order} rồi HOÀN THÀNH")
 
 
 def apply_speed_scale(c, s: float) -> dict:
@@ -94,6 +115,7 @@ def apply_speed_scale(c, s: float) -> dict:
         "DEPART_REVERSE_V": c.DEPART_REVERSE_V * s,
         "K_VY_CENTER": c.K_VY_CENTER * s,
         "W_SEARCH": max(c.W_SEARCH * s, c.W_SEARCH_SLOW),
+        "LANE_SEARCH_V": max(c.LANE_SEARCH_V * s, c.V_APPROACH_MIN),
     }
     new["W_MAX"] = max(c.W_MAX * s, new["W_SEARCH"])
     changed = {}
@@ -138,7 +160,11 @@ class RobotApp:
         if a.sim:
             from robot.simworld import SimCamera, SimCompass, SimDetector, SimLink, SimWorld
             self.link = SimLink(cfg, config_hash=self.expected_hash).start_thread()
-            self.world = SimWorld(cfg, self.kin)
+            stations = None
+            if getattr(cfg, "LANE_MODE", False):    # mô phỏng trụ thẳng hàng, cách nhau 1,2 m
+                y = -cfg.LANE_SIDE * cfg.LANE_OFFSET_M
+                stations = {sid: (1.2 * (i + 1), y) for i, sid in enumerate(cfg.ROUTE)}
+            self.world = SimWorld(cfg, self.kin, stations=stations)
             self.camera = SimCamera(self.world, cfg.FRAME_WIDTH, cfg.FRAME_HEIGHT).start()
             self.detector = SimDetector(self.world)
             if not cfg.IMU_ENABLE:                        # có MPU-6050: góc quay lấy từ SimLink (Arduino giả)
@@ -503,6 +529,8 @@ def main() -> int:
         changed = apply_speed_scale(cfg, args.speed)
         print(f"CHẠY CHẬM {args.speed:.0%}: " + ", ".join(f"{k} {a:g} -> {b:g}" for k, (a, b) in changed.items()),
               flush=True)
+    if args.lane:
+        print(apply_lane(cfg, args.lane_side, args.lane_offset), flush=True)
     app = RobotApp(args)
 
     def on_signal(signum, frame):
