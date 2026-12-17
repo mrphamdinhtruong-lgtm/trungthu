@@ -10,7 +10,8 @@
 #    bash scripts/tu_chay.sh log        xem robot đang làm gì (Ctrl+C để thoát xem, robot vẫn chạy)
 #    bash scripts/tu_chay.sh trangthai  đang bật / tắt, đang chạy hay không
 #
-#  Mặc định chạy: main.py --no-gui --auto-start --no-compass --speed 0.6 --lane
+#  Mặc định chạy: main.py --no-gui --auto-start --no-compass --speed 0.6 --lane --web 8000
+#  (xem màn hình robot trên laptop cùng Wi-Fi: http://<IP Pi>:8000 – IP xem bằng: hostname -I)
 #  Thêm tùy chọn, ví dụ:  bash scripts/tu_chay.sh bat --no-floor --lane-side trai
 # =============================================================================
 set -euo pipefail
@@ -19,7 +20,7 @@ SVC=robot-tu-chay
 UNIT=/etc/systemd/system/$SVC.service
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ME="${SUDO_USER:-$(id -un)}"        # lỡ chạy bằng sudo vẫn dùng tài khoản thường
-DEFAULT_ARGS="--no-gui --auto-start --no-compass --speed 0.6 --lane"
+DEFAULT_ARGS="--no-gui --auto-start --no-compass --speed 0.6 --lane --web 8000"
 
 cmd="${1:-trangthai}"
 [ $# -gt 0 ] && shift
@@ -109,7 +110,7 @@ EOF
         journalctl -u "$SVC" -n 10 -o cat --no-pager 2>/dev/null || true
         ;;
     *)
-        sed -n '2,15p' "$0"
+        sed -n '2,16p' "$0"
         exit 1
         ;;
 esac

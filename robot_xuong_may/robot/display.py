@@ -105,8 +105,9 @@ class Lcd1602:
 class Display:
     WIN = "Robot thu gom rac - Xuong may"
 
-    def __init__(self, cfg, gui: bool = True, fullscreen: bool = False, lcd: bool = False):
+    def __init__(self, cfg, gui: bool = True, fullscreen: bool = False, lcd: bool = False, web_dir=None):
         self.cfg = cfg
+        self.web_dir = web_dir                  # thư mục ảnh màn hình cho trang web (main.py --web)
         self.W, self.H = cfg.DISPLAY_SIZE
         self.gui = gui
         self.station_names = {k: v.get("name", f"TRẠM {k}") for k, v in cfg.STATIONS.items()}
@@ -172,12 +173,20 @@ class Display:
                 log.warning("Lỗi LCD: %s", exc)
                 self.lcd = None
         self._console(out, info)
-        if not self.gui:
+        if not self.gui and self.web_dir is None:
             return
-        import cv2
         canvas = self.compose(frame, dets, out, info)
         self.last_canvas = canvas
-        cv2.imshow(self.WIN, canvas)
+        if self.web_dir is not None:
+            try:
+                from .webview import save_live
+                save_live(self.web_dir, canvas)
+            except Exception as exc:
+                log.warning("Không ghi được ảnh cho trang web: %s", exc)
+                self.web_dir = None
+        if self.gui:
+            import cv2
+            cv2.imshow(self.WIN, canvas)
 
     def compose(self, frame, dets: Sequence[Detection], out: MissionOutput, info: Dict):
         """Dựng ảnh giao diện (BGR numpy) – tách riêng để chụp màn hình / kiểm thử."""

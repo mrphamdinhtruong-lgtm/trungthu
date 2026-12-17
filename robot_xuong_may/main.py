@@ -79,6 +79,8 @@ def parse_args():
                     help="tắt nhận diện sàn (khi thử bằng ảnh/video KHÔNG quay từ camera robot)")
     ap.add_argument("--speed", type=float, default=1.0,
                     help="hệ số tốc độ tự hành 0.3–1.0 (vd 0.6 = chậm còn 60 %%, chạy thử trong phòng)")
+    ap.add_argument("--web", type=int, default=0, metavar="CỔNG",
+                    help="xem MÀN HÌNH ROBOT (camera + trạng thái + hướng đi) trên laptop cùng Wi-Fi, vd --web 8000")
     ap.add_argument("--lane", action="store_true",
                     help="chế độ LÀN THẲNG: trụ thẳng hàng lệch 1 bên, robot đi thẳng và dừng cạnh từng trụ")
     ap.add_argument("--lane-side", choices=("phai", "trai"), default=None,
@@ -270,8 +272,19 @@ class RobotApp:
                     log.warning("Không dùng được GPIO: %s", exc)
         self.mission = Mission(cfg, routes=self.routes)
         self._check_firmware()
+        web_dir = None
+        if a.web:
+            from robot.webview import start_web, write_index
+            web_dir = Path(__file__).resolve().parent / cfg.LOG_DIR / "live"
+            write_index(web_dir, "Màn hình robot")
+            try:
+                start_web(web_dir, a.web)
+            except OSError as exc:
+                log.warning("Không mở được trang xem màn hình ở cổng %d: %s", a.web, exc)
+                web_dir = None
         self.display = Display(cfg, gui=not a.no_gui and cfg.DISPLAY_GUI,
-                               fullscreen=a.fullscreen or cfg.DISPLAY_FULLSCREEN, lcd=cfg.LCD1602_ENABLE)
+                               fullscreen=a.fullscreen or cfg.DISPLAY_FULLSCREEN, lcd=cfg.LCD1602_ENABLE,
+                               web_dir=web_dir)
         self.link.set_controller(cfg.CONTROLLER_MODE)
         # tự chạy: nếu lúc khởi động có lỗi tạm (Arduino / camera chưa sẵn sàng) thì chạy ngay khi hết lỗi,
         # nhưng chỉ trong AUTO_START_WINDOW_S đầu – quá lâu thì không tự chạy bất ngờ (an toàn)

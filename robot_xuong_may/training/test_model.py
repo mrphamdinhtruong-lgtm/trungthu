@@ -85,35 +85,8 @@ def write_gallery(save_dir: Path, names) -> None:
 
 def start_web(directory: Path, port: int) -> None:
     """Máy chủ web nhỏ trên Pi để xem camera từ laptop / điện thoại cùng Wi-Fi."""
-    import functools
-    import http.server
-    import socket
-    import subprocess
-    import threading
-
-    class Quiet(http.server.SimpleHTTPRequestHandler):
-        def log_message(self, *a):
-            pass
-
-    handler = functools.partial(Quiet, directory=str(directory))
-    srv = http.server.ThreadingHTTPServer(("0.0.0.0", port), handler)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
-    ips = []
-    try:
-        ips = subprocess.run(["hostname", "-I"], capture_output=True, text=True, timeout=2).stdout.split()
-    except Exception:
-        pass
-    if not ips:
-        try:
-            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
-                s.connect(("10.255.255.255", 1))
-                ips = [s.getsockname()[0]]
-        except Exception:
-            ips = ["<IP của Pi>"]
-    ips = [ip for ip in ips if ":" not in ip] or ips
-    print("XEM CAMERA TRÊN LAPTOP / ĐIỆN THOẠI (cùng Wi-Fi với Pi), mở trình duyệt:")
-    for ip in ips:
-        print(f"    http://{ip}:{port}")
+    from robot.webview import start_web as _start
+    _start(directory, port)
 
 
 def describe(dets) -> list:
