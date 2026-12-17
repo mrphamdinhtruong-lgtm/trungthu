@@ -63,9 +63,10 @@ WEB_INDEX = """<!doctype html><html lang="vi"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>Camera robot</title>
 <style>body{margin:0;background:#111;color:#eee;font-family:sans-serif;text-align:center}
 img{max-width:100%;height:auto}a{color:#7cf}#t{padding:6px}</style></head><body>
-<div id="t">Camera robot – ảnh mới nhất (tự cập nhật) · <a href="anh.html">xem tất cả ảnh đã lưu</a></div>
+<div id="t">Camera robot – TRỰC TIẾP (khung xanh = trạm nhận ra) · <a href="anh.html">xem ảnh đã lưu</a></div>
 <img id="i" src="moi_nhat.jpg" alt="camera">
-<script>setInterval(function(){document.getElementById('i').src='moi_nhat.jpg?'+Date.now()},700)</script>
+<script>var i=document.getElementById('i');function next(){setTimeout(function(){i.src='moi_nhat.jpg?'+Date.now()},150)}
+i.onload=next;i.onerror=next;</script>
 </body></html>
 """
 
@@ -285,12 +286,17 @@ def main():
             now = time.monotonic()
             fps = 0.9 * fps + 0.1 / max(1e-3, now - last) if fps else 1.0 / max(1e-3, now - last)
             last = now
+            img = None
+            if save_dir is not None:
+                # ảnh trực tiếp: mọi khung hình, ghi file tạm rồi đổi tên (trình duyệt không đọc phải ảnh dở)
+                img = draw(frame.copy(), dets, fps, det.last_ms)
+                tmp = save_dir / "moi_nhat.tmp.jpg"
+                cv2.imwrite(str(tmp), img)
+                os.replace(tmp, save_dir / "moi_nhat.jpg")
             if save_dir is not None and now >= next_save:
                 next_save = now + args.save_every
-                img = draw(frame.copy(), dets, fps, det.last_ms)
                 name = save_dir / time.strftime("%H%M%S.jpg")
                 cv2.imwrite(str(name), img)
-                cv2.imwrite(str(save_dir / "moi_nhat.jpg"), img)
                 if raw_dir is not None:
                     raw_n += 1
                     cv2.imwrite(str(raw_dir / time.strftime(f"{args.label}_%H%M%S_{raw_n:04d}.jpg")), frame,
