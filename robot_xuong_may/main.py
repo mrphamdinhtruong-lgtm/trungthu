@@ -104,6 +104,9 @@ def apply_lane(c, side=None, offset=None) -> str:
             f"đi thẳng qua trạm {order} rồi HOÀN THÀNH")
 
 
+AUTO_START_WINDOW_S = 60.0     # --auto-start: lỗi khởi động hết trong 60 s đầu thì vẫn tự chạy
+
+
 def apply_speed_scale(c, s: float) -> dict:
     """Giảm tốc độ tự hành theo hệ số s (0.3–1.0). Tốc độ tối thiểu (V_APPROACH_MIN, W_SEARCH_SLOW) giữ nguyên
     vì thấp hơn nữa bánh không đủ lực quay. Trả về {tên: (cũ, mới)}."""
@@ -270,8 +273,9 @@ class RobotApp:
         self.display = Display(cfg, gui=not a.no_gui and cfg.DISPLAY_GUI,
                                fullscreen=a.fullscreen or cfg.DISPLAY_FULLSCREEN, lcd=cfg.LCD1602_ENABLE)
         self.link.set_controller(cfg.CONTROLLER_MODE)
-        if a.auto_start and self.model_ok:
-            self.mission.start()
+        # tự chạy: nếu lúc khởi động có lỗi tạm (Arduino / camera chưa sẵn sàng) thì chạy ngay khi hết lỗi,
+        # nhưng chỉ trong AUTO_START_WINDOW_S đầu – quá lâu thì không tự chạy bất ngờ (an toàn)
+        self._auto_pending = bool(a.auto_start and self.model_ok)   # START ở vòng lặp đầu tiên không có lỗi
 
     def _wait_first_frame(self, timeout: float = 5.0):
         t0 = time.monotonic()
@@ -443,7 +447,16 @@ class RobotApp:
             if self.gpio.take_stop():
                 self.mission.pause()
 
-        out = self.mission.update(now, dets, yaw, self._faults(now, cam_ok), free=free, route=route, pose=pose)
+        faults = self._faults(now, cam_ok)
+        if self._auto_pending:
+            if now - self._t_start > AUTO_START_WINDOW_S:
+                self._auto_pending = False
+                log.warning("Lỗi khởi động kéo dài quá %.0f s – KHÔNG tự chạy (khắc phục rồi khởi động lại)",
+                            AUTO_START_WINDOW_S)
+            elif self.mission.state == St.IDLE and not faults:
+                self._auto_pending = False
+                self.mission.start()
+        out = self.mission.update(now, dets, yaw, faults, free=free, route=route, pose=pose)
         # chỉ học màu sàn khi đang TIẾN trên đường trống (vùng tham chiếu chắc chắn là sàn)
         self._learn_floor = bool(out.drive and out.vx > 0.05 and out.state in (St.FOLLOW, St.APPROACH, St.MANUAL)
                                  and (out.obstacle_dist is None or out.obstacle_dist > 1.3))
@@ -525,6 +538,12 @@ class RobotApp:
 def main() -> int:
     args = parse_args()
     setup_logging(args.verbose)
+    if not (args.sim or args.fake_link):
+        from robot.serial_link import autorun_busy_msg
+        busy = autorun_busy_msg()
+        if busy:
+            print(busy)
+            return 1
     if args.speed != 1.0:
         changed = apply_speed_scale(cfg, args.speed)
         print(f"CHẠY CHẬM {args.speed:.0%}: " + ", ".join(f"{k} {a:g} -> {b:g}" for k, (a, b) in changed.items()),

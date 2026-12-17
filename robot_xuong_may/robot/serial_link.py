@@ -428,3 +428,25 @@ class SerialLink:
     def gyro_zero(self) -> None:
         """Đo lại độ lệch 0 con quay + đặt góc = 0 (robot phải đứng yên ~0.5 s)."""
         self._write("G\n")
+
+
+AUTORUN_SERVICE = "robot-tu-chay"
+
+
+def autorun_busy_msg() -> str:
+    """Robot đang TỰ CHẠY (dịch vụ khởi động cùng Pi, scripts/tu_chay.sh) thì nó đang giữ cổng Arduino ->
+    trả về lời nhắc dừng trước; không thì chuỗi rỗng. Chính dịch vụ (systemd đặt INVOCATION_ID) không bị chặn."""
+    import os
+    import shutil
+    import subprocess
+    if os.environ.get("INVOCATION_ID") or not shutil.which("systemctl"):
+        return ""
+    try:
+        r = subprocess.run(["systemctl", "is-active", "--quiet", AUTORUN_SERVICE], timeout=3,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except Exception:
+        return ""
+    if r.returncode != 0:
+        return ""
+    return ("Robot đang TỰ CHẠY (chương trình khởi động cùng Pi) và đang giữ cổng Arduino.\n"
+            "  Dừng nó trước:  bash scripts/tu_chay.sh dung   (lần bật nguồn sau robot vẫn tự chạy)")

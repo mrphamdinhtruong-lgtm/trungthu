@@ -35,7 +35,7 @@ from robot import config as cfg  # noqa: E402
 from robot import fwconfig  # noqa: E402
 from robot.kinematics import MecanumKinematics  # noqa: E402
 from robot.sac_dob import MODE_NAMES  # noqa: E402
-from robot.serial_link import PortError, SerialLink  # noqa: E402
+from robot.serial_link import PortError, SerialLink, autorun_busy_msg  # noqa: E402
 
 WHEELS = ("FL", "FR", "RL", "RR")
 OUT_DIR = PROJECT_DIR / cfg.LOG_DIR
@@ -1074,6 +1074,10 @@ def main():
     p = sub.add_parser("imu"); p.add_argument("--seconds", type=float, default=15.0)
     args = ap.parse_args()
 
+    busy = autorun_busy_msg()
+    if busy:
+        print(busy)
+        return 1
     link = connect(args.port, allow_sniffer=(args.cmd == "params"))
     try:
         {"dir": cmd_dir, "count": cmd_count, "live": cmd_live, "enc": cmd_enc, "fix": cmd_fix, "pattern": cmd_pattern, "load": cmd_load, "ident": cmd_ident,
@@ -1087,4 +1091,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

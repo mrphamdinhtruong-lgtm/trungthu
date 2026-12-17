@@ -124,7 +124,7 @@ UPLOAD_HELP = """[flash] NẠP THẤT BẠI (Arduino không trả lời bộ n�
   1. NGUỒN Pi YẾU (biểu tượng tia sét vàng / "Low voltage"): cổng USB sụt áp khi Arduino khởi động lại
      -> dùng nguồn 5,1 V – 3 A chính hãng; rút bớt thiết bị USB khác (webcam...) rồi nạp lại.
   2. CÁP USB kém / lỏng: thay cáp ngắn có truyền dữ liệu, cắm cổng USB khác của Pi.
-  3. Chương trình khác đang mở cổng Arduino (robot đang chạy, Serial Monitor, ROBOT MENU mục 5...): đóng lại.
+  3. Chương trình khác đang mở cổng Arduino (robot đang chạy, Serial Monitor, ROBOT MENU mục 5...): đóng lại. Đã bật TỰ CHẠY khi bật nguồn thì dừng trước: bash scripts/tu_chay.sh dung
   4. Arduino ĐÃ có firmware đúng thì KHÔNG cần nạp: ROBOT MENU mục 5 báo "KHỚP" là dùng được.
   Chẩn đoán chi tiết (Pi): ROBOT MENU mục 9."""
 
@@ -194,6 +194,12 @@ def main() -> int:
     ap.add_argument("--sniffer", action="store_true",
                     help="nạp BẢN CHẨN ĐOÁN la bàn LE COMPASS V2 (đo tín hiệu TX ở A4; động cơ không quay)")
     args = ap.parse_args()
+    if not args.compile_only:
+        from robot.serial_link import autorun_busy_msg
+        busy = autorun_busy_msg()
+        if busy:
+            print("[flash] " + busy)
+            return 1
 
     # 1) Sinh cấu hình (chỉ firmware robot)
     if args.sniffer:

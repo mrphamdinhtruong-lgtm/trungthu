@@ -155,3 +155,34 @@ def test_le_compass_menu_flow(tmp_path):
     assert out.count("PYTHON flash_arduino.py --sniffer") == 2
     assert out.count("PYTHON tools/le_compass_probe.py") == 1
     assert out.count("RÚT dây TX la bàn khỏi A4") == 2 and "mục 8" in out
+
+
+def _fake_systemctl(tmp_path, rc):
+    bin_ = tmp_path / "bin"
+    bin_.mkdir(exist_ok=True)
+    f = bin_ / "systemctl"
+    f.write_text(f"#!/bin/sh\nexit {rc}\n")
+    f.chmod(0o755)
+    return bin_
+
+
+@pytest.mark.parametrize("rc, busy", [(0, True), (3, False)])
+def test_autorun_busy_msg(tmp_path, monkeypatch, rc, busy):
+    """Robot đang TỰ CHẠY (dịch vụ systemd) -> công cụ khác báo dừng trước thay vì tranh cổng Arduino."""
+    from robot.serial_link import autorun_busy_msg
+    monkeypatch.setenv("PATH", f"{_fake_systemctl(tmp_path, rc)}:{os.environ['PATH']}")
+    monkeypatch.delenv("INVOCATION_ID", raising=False)
+    msg = autorun_busy_msg()
+    assert bool(msg) is busy
+    if busy:
+        assert "tu_chay.sh dung" in msg
+        monkeypatch.setenv("INVOCATION_ID", "abc")     # chính dịch vụ đang chạy main.py -> không chặn
+        assert autorun_busy_msg() == ""
+
+
+def test_tu_chay_status_without_unit():
+    r = subprocess.run([BASH, str(ROOT / "scripts" / "tu_chay.sh"), "trangthai"], capture_output=True,
+                       text=True)
+    if Path("/etc/systemd/system/robot-tu-chay.service").exists():
+        pytest.skip("máy này đã bật tự chạy")
+    assert r.returncode == 0 and "TẮT" in r.stdout
