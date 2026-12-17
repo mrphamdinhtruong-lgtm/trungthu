@@ -13,6 +13,9 @@ THỬ / ĐÁNH GIÁ MÔ HÌNH bằng ĐÚNG CODE NHẬN DIỆN CỦA ROBOT (best
   python training/test_model.py --save-every 0.5 --label tram_1    # THU ẢNH ĐỂ HỌC THÊM: ảnh GỐC (không vẽ khung)
                                                                    # vào logs/dulieu_pi/tram_1/ – mỗi lần chỉ để
                                                                    # ĐÚNG 1 trụ của trạm đó trong khung hình
+  python training/test_model.py --hieu-chinh 1.0                   # HIỆU CHỈNH KHOẢNG CÁCH: đặt robot thẳng trước 1 trụ,
+                                                                   # mặt kính camera cách mặt giấy số ĐÚNG 1,00 m
+                                                                   # -> tự tính chiều cao chữ số, lưu hieu_chinh.json
   python training/test_model.py --eval dataset --split test        # ĐÁNH GIÁ có nhãn: đúng / nhầm / bỏ sót
                                                                    # theo từng trạm + logs/eval_*.csv
 
@@ -37,6 +40,7 @@ sys.path.insert(0, str(PROJECT_DIR))
 
 from robot import config as cfg  # noqa: E402
 from robot.common import focal_norm  # noqa: E402
+from robot.calib import apply_file, calib_path, marker_updates, new_marker_h, save  # noqa: E402
 from robot.detector import check_classes, create_detector  # noqa: E402
 
 IMG_EXT = {".jpg", ".jpeg", ".png", ".bmp"}
@@ -186,6 +190,58 @@ def evaluate(det, root: Path, split: str, iou_thr: float = 0.5):
     return stat, rows
 
 
+class CalibCollector:
+    """--hieu-chinh: gom khoảng cách đo được của trụ GẦN NHẤT (khung cao nhất) rồi tính lại chiều cao chữ số."""
+    TIMEOUT_S = 60.0
+
+    def __init__(self, real_m: float, n: int):
+        self.real = real_m
+        self.n = max(5, n)
+        self.samples = []            # (lớp, khoảng cách đo theo số hiện tại)
+        self.t0 = time.monotonic()
+        self.fn = focal_norm(cfg.CAMERA_VFOV_DEG)
+        print(f"HIỆU CHỈNH KHOẢNG CÁCH: trụ đặt THẲNG TRƯỚC camera, mặt kính cách mặt giấy số {real_m:.2f} m. "
+              f"Giữ robot + trụ đứng yên, đang đo {self.n} lần...", flush=True)
+
+    def feed(self, dets) -> bool:
+        if time.monotonic() - self.t0 > self.TIMEOUT_S:
+            return True
+        best = max(dets, key=lambda d: d.h, default=None)
+        st = next((s for s in cfg.STATIONS.values() if best is not None and s["class"] == best.cls), None)
+        if st is None:
+            return False
+        d = self.fn * st["marker_h_m"] / max(best.h, 1e-3)
+        self.samples.append((best.cls, d))
+        print(f"  lần {len(self.samples):2d}: {best.cls}  tin cậy {best.conf:.2f}  máy đo {d:.3f} m", flush=True)
+        return len(self.samples) >= self.n
+
+    def finish(self) -> int:
+        if len(self.samples) < 5:
+            print(f"KHÔNG ĐỦ SỐ ĐO ({len(self.samples)} lần trong {self.TIMEOUT_S:.0f} s): camera không thấy trụ. "
+                  "Kiểm tra: trụ ở giữa khung hình, đủ sáng, không bị gạch / tay che camera.")
+            return 1
+        cls = Counter(c for c, _ in self.samples).most_common(1)[0][0]
+        vals = sorted(d for c, d in self.samples if c == cls)
+        st = next(s for s in cfg.STATIONS.values() if s["class"] == cls)
+        old = st["marker_h_m"]
+        new = new_marker_h(old, vals, self.real)
+        spread = (vals[-1] - vals[0]) / max(vals[len(vals) // 2], 1e-6)
+        print(f"\nTrụ {cls}: máy đo trung vị {vals[len(vals) // 2]:.3f} m (dao động {vals[0]:.2f}–{vals[-1]:.2f} m), "
+              f"thật {self.real:.2f} m")
+        if spread > 0.25:
+            print("  !! Số đo dao động quá 25 % – robot/trụ bị rung hoặc nhận nhầm. Đo lại, giữ yên.")
+            return 1
+        if not (0.01 <= new <= 0.30):
+            print(f"  !! Kết quả {new * 100:.1f} cm vô lý – kiểm tra lại thước đo / trụ đúng thẳng trước camera.")
+            return 1
+        path = calib_path(cfg, PROJECT_DIR)
+        save(path, {"marker_h_m": marker_updates(cfg, new)})
+        print(f"  Chiều cao chữ số: {old * 100:.2f} cm -> {new * 100:.2f} cm (áp cho cả 3 trạm, cùng cỡ chữ)")
+        print(f"  ĐÃ LƯU {path}. main.py tự dùng từ lần chạy sau. Kiểm tra: chạy lại lệnh này, máy phải báo ≈ "
+              f"{self.real:.2f} m.")
+        return 0
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--model", default=cfg.MODEL_PATH)
@@ -200,7 +256,14 @@ def main():
                     help="kèm --save-every: lưu thêm ảnh GỐC vào logs/dulieu_pi/<label>/ (thu dữ liệu học thêm)")
     ap.add_argument("--web", type=int, default=0, metavar="CỔNG",
                     help="mở trang xem camera cho laptop cùng Wi-Fi (vd --web 8000; tự bật --save-every 1)")
+    ap.add_argument("--hieu-chinh", type=float, default=0.0, metavar="MÉT",
+                    help="khoảng cách THẬT (m) từ mặt kính camera tới mặt giấy số của trụ đang đặt thẳng trước "
+                         "robot (vd 1.0) -> đo 25 lần, tính lại chiều cao chữ số, lưu hieu_chinh.json")
+    ap.add_argument("--so-lan", type=int, default=25, help="kèm --hieu-chinh: số lần đo lấy trung vị")
     args = ap.parse_args()
+    note = apply_file(cfg, PROJECT_DIR)
+    if note:
+        print(note)
 
     import cv2
     det = create_detector(args.model, args.imgsz, args.conf, cfg.YOLO_IOU)
@@ -249,6 +312,7 @@ def main():
         raw_n = len(list(raw_dir.glob("*.jpg")))
         print(f"THU DỮ LIỆU '{args.label}': ảnh gốc vào {raw_dir} (đang có {raw_n} ảnh). "
               f"Chỉ để 1 trụ {args.label} trong khung; đổi khoảng cách 0,5–2,5 m, xoay robot trái/phải.")
+    calib = CalibCollector(args.hieu_chinh, args.so_lan) if args.hieu_chinh > 0 else None
     try:
         while True:
             frame, _ = cam.read()
@@ -256,6 +320,8 @@ def main():
                 time.sleep(0.05)
                 continue
             dets = det.detect(frame)
+            if calib is not None and calib.feed(dets):
+                break
             now = time.monotonic()
             fps = 0.9 * fps + 0.1 / max(1e-3, now - last) if fps else 1.0 / max(1e-3, now - last)
             last = now
@@ -284,13 +350,15 @@ def main():
                 cv2.imshow("test", draw(frame.copy(), dets, fps, det.last_ms))
                 if cv2.waitKey(1) & 0xFF == 27:
                     break
-            else:
+            elif calib is None:
                 print(f"{fps:5.1f} FPS {det.last_ms:5.0f} ms", describe(dets))
     except KeyboardInterrupt:
         pass
     finally:
         cam.stop()
+    if calib is not None:
+        return calib.finish()
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

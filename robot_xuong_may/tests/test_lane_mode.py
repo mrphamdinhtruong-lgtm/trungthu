@@ -19,7 +19,8 @@ def lane_cfg(**kw):
 
 
 def run_lane(cfg, seconds=150.0, y0=0.0, spacing=1.2, station_range=1.8, pose=True, compass=True,
-             dt=0.1, floor=True, seed=4):
+             dt=0.1, floor=True, seed=4, odom_gain=1.0):
+    """odom_gain: encoder báo quãng đường = thật × odom_gain (bánh trượt/lún khi chở tải -> > 1)."""
     kin = MecanumKinematics.from_config(cfg)
     link = SimLink(cfg)
     y = -cfg.LANE_SIDE * cfg.LANE_OFFSET_M
@@ -34,7 +35,7 @@ def run_lane(cfg, seconds=150.0, y0=0.0, spacing=1.2, station_range=1.8, pose=Tr
     while t < seconds and m.state != St.DONE:
         out = m.update(t, world.detections(), world.yaw_deg if compass else None, {},
                        free=world.free_space() if floor else None,
-                       pose=(world.x, world.y, world.th) if pose else None)
+                       pose=(world.x * odom_gain, world.y * odom_gain, world.th) if pose else None)
         if out.beep == "arrive":
             arrivals.append((out.station, world.x, world.y))
         states.append(out.state)

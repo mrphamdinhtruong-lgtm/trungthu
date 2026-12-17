@@ -568,6 +568,11 @@ def main() -> int:
         changed = apply_speed_scale(cfg, args.speed)
         print(f"CHẠY CHẬM {args.speed:.0%}: " + ", ".join(f"{k} {a:g} -> {b:g}" for k, (a, b) in changed.items()),
               flush=True)
+    if not args.sim:                 # số hiệu chỉnh riêng của robot thật (hieu_chinh.json) – mô phỏng không dùng
+        from robot.calib import apply_file
+        note = apply_file(cfg, PROJECT_DIR)
+        print(note or "Chưa hiệu chỉnh (không có hieu_chinh.json): khoảng cách trụ / quãng đường dùng số mặc định – "
+              "nên đo: motor_test.py di --dai 1.0 và test_model.py --hieu-chinh 1.0", flush=True)
     if args.lane:
         print(apply_lane(cfg, args.lane_side, args.lane_offset), flush=True)
     app = RobotApp(args)

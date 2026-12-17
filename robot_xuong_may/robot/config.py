@@ -34,6 +34,9 @@ DRIVE_OPEN_LOOP = False             # DỰ PHÒNG khi encoder hỏng / nhiễu: 
                                     # Robot vẫn chạy, hướng giữ bằng la bàn; tốc độ không ổn định, odometry sai.
                                     # Chỉ phía Pi – KHÔNG cần nạp lại Arduino.
 OPEN_LOOP_FULL_RPM = 95.0           # RPM ứng với duty 100 % khi chạy vòng hở (ước lượng)
+ODOM_SCALE = 1.0                    # Quãng đường THẬT / quãng đường encoder (bánh mecanum lún/trượt khi chở tải).
+                                    # KHÔNG sửa tay: đo bằng  python tools/motor_test.py di --dai 1.0  -> lưu vào hieu_chinh.json
+CALIB_FILE = "hieu_chinh.json"      # Số hiệu chỉnh riêng của robot (nằm trên Pi, không đưa lên git) – xem robot/calib.py
 
 # =====================================================================
 # [B] ARDUINO UNO – CHÂN, TRUYỀN THÔNG, AN TOÀN  (sửa xong phải nạp lại)

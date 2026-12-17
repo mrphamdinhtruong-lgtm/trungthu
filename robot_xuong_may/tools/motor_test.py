@@ -11,6 +11,8 @@ CÔNG CỤ THỬ ĐỘNG CƠ / CON QUAY / NHẬN DẠNG / CHỈNH SAC-DOB
   python tools/motor_test.py fix --wheel FR     # bánh không quay: giữ bánh chạy, hỏi từng số đo đồng hồ -> chỉ đúng chỗ hỏng
   python tools/motor_test.py pattern             # tiến/lùi/ngang/quay -> kiểm tra lắp con lăn mecanum
   python tools/motor_test.py load --load 25     # TRÊN SÀN có tải: tiến/lùi/trái/phải, đo lực động cơ + lệch hướng + nguồn Pi
+  python tools/motor_test.py di --dai 1.0       # TRÊN SÀN có tải: đi thẳng ĐÚNG 1 m theo encoder, nhập số đo thước
+                                                 # -> lưu hệ số quãng đường vào hieu_chinh.json (dừng đúng trạm)
   python tools/motor_test.py ident               # đo vùng chết PWM + nhận dạng Kn, tau_n (kê bánh lên)
   python tools/motor_test.py step --modes 0 1 2  # đáp ứng bậc thang PI / SAC / SAC+DOB -> CSV + đồ thị
   python tools/motor_test.py tune gie 8          # chỉnh tham số khi đang chạy (mất khi reset Arduino)
@@ -24,6 +26,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import math
 import sys
 import time
 from pathlib import Path
@@ -33,6 +36,7 @@ sys.path.insert(0, str(PROJECT_DIR))
 
 from robot import config as cfg  # noqa: E402
 from robot import fwconfig  # noqa: E402
+from robot.calib import apply_file, calib_path, new_odom_scale, save as save_calib  # noqa: E402
 from robot.kinematics import MecanumKinematics  # noqa: E402
 from robot.sac_dob import MODE_NAMES  # noqa: E402
 from robot.serial_link import PortError, SerialLink, autorun_busy_msg  # noqa: E402
@@ -763,6 +767,105 @@ def cmd_load(link, args):
     print("Đã PHANH 4 bánh. TẮT công tắc động cơ. Sờ thử tản nhiệt 2 L298N: nóng quá không giữ tay được -> giảm tải / tốc độ.")
 
 
+def _ask_cm(prompt: str):
+    """Hỏi 1 số đo bằng cm (chấp nhận dấu phẩy, 'm' -> đổi ra cm). Enter trống = bỏ qua (None)."""
+    while True:
+        try:
+            s = input(prompt).strip().lower().replace(",", ".").replace("cm", "").strip()
+        except EOFError:
+            return None
+        if not s or s == "q":
+            return None
+        try:
+            if s.endswith("m"):
+                return float(s[:-1]) * 100.0
+            v = float(s)
+            return v * 100.0 if v < 3.0 else v          # gõ 0.97 (mét) hay 97 (cm) đều được
+        except ValueError:
+            print("      (nhập 1 con số, vd 97 hoặc 97,5 – Enter trống để bỏ qua)")
+
+
+def cmd_di(link, args):
+    """ĐO HỆ SỐ QUÃNG ĐƯỜNG (có tải, trên sàn): đi thẳng --dai mét theo encoder rồi PHANH, người đo bằng thước.
+    Hệ số = thật / encoder -> hieu_chinh.json; main.py dùng để đi nốt đoạn cuối khi trụ đã khuất camera."""
+    note = apply_file(cfg, PROJECT_DIR)
+    if note:
+        print(note)
+    kin = MecanumKinematics.from_config(cfg)
+    k_old = float(getattr(cfg, "ODOM_SCALE", 1.0))
+    dist = max(0.3, min(3.0, args.dai))
+    v = max(0.04, min(0.2, args.speed))
+    print(f"ĐO QUÃNG ĐƯỜNG: robot đi THẲNG {dist:.2f} m theo encoder (tốc độ {v:.2f} m/s, hệ số hiện tại {k_old:.3f}) rồi phanh.")
+    print("Chuẩn bị: chở ĐÚNG tải sẽ chạy (vd 15 kg), sàn khô, phía trước trống ≥ " + f"{dist + 0.5:.1f} m.")
+    print("  1) Dán băng dính đánh dấu sàn ngay MÉP TRƯỚC bánh trước (hoặc đặt mép trước bánh đúng 1 đường ron gạch).")
+    print("  2) Sau khi robot dừng: đo từ vạch đánh dấu tới MÉP TRƯỚC bánh trước (cùng bánh đó) bằng thước, đơn vị cm.")
+    print("Ctrl+C bất cứ lúc nào = PHANH.")
+    input(">> BẬT công tắc động cơ rồi nhấn Enter để chạy...")
+    raw, side, th = 0.0, 0.0, 0.0
+    aborted = None
+    try:
+        hold(link, 0.8, lambda t: link.stop())
+        t_last = time.monotonic()
+        t0 = t_last
+        t_max = dist / v * 2.5 + 3.0
+        while True:
+            now = time.monotonic()
+            dt, t_last = min(0.2, now - t_last), now
+            tel = link.telemetry
+            mvx, mvy, mwz = kin.forward(tel.rpm)
+            raw += mvx * dt
+            side += mvy * dt
+            th += mwz * dt
+            left = dist - raw * k_old
+            if left <= 0.003:
+                break
+            if tel.estop:
+                aborted = "Arduino báo DỪNG KHẨN"
+                break
+            if now - t0 > t_max:
+                aborted = f"quá {t_max:.0f} s chưa đi hết – bánh kẹt / thiếu lực / encoder không có xung"
+                break
+            # chậm dần ở 15 cm cuối để không trôi quá vạch
+            vc = max(0.035, min(v, 0.8 * left + 0.02))
+            link.send_wheels(kin.inverse(vc, 0.0, 0.0))
+            time.sleep(0.02)
+    finally:
+        link.stop()
+        link.estop(True)                                  # phanh giữ cả 4 bánh
+        raw_cmd = raw
+        t_last = time.monotonic()
+        while time.monotonic() - t_last < 0.8:            # vẫn cộng quãng trôi thêm trong lúc phanh
+            time.sleep(0.02)
+            raw += kin.forward(link.telemetry.rpm)[0] * 0.02
+        link.estop(False)
+        link.stop()
+    if aborted:
+        print(f"!! DỪNG SỚM: {aborted}. Chưa lưu gì.")
+        return
+    print(f"\nRobot đã dừng. Encoder đếm được {raw * 100:.1f} cm (trôi thêm khi phanh {(raw - raw_cmd) * 100:.1f} cm; "
+          f"nhân hệ số cũ = {raw * k_old * 100:.1f} cm; lệch ngang theo encoder {side * 100:+.1f} cm, "
+          f"xoay {math.degrees(th):+.1f}°).")
+    real = _ask_cm(f"   Đo THẬT bằng thước được bao nhiêu cm? (đúng thì ≈ {dist * 100:.0f}; Enter = bỏ qua): ")
+    if real is None:
+        print("Bỏ qua – chưa lưu.")
+        return
+    k = new_odom_scale(raw, real / 100.0)
+    err_cm = real - dist * 100.0
+    print(f"   Thật {real:.1f} cm / mục tiêu {dist * 100:.0f} cm -> lệch {err_cm:+.1f} cm")
+    if k is None or not (0.6 <= k <= 1.5):
+        print(f"   !! Hệ số {k} vô lý (thật/encoder phải trong 0,6–1,5) – đo lại. Chưa lưu.")
+        return
+    if abs(err_cm) <= 1.0:
+        print(f"   ĐẠT: sai ≤ 1 cm, giữ hệ số {k_old:.3f}.")
+        return
+    path = calib_path(cfg, PROJECT_DIR)
+    save_calib(path, {"odom_scale": round(k, 4)})
+    print(f"   Hệ số quãng đường: {k_old:.3f} -> {k:.3f}. ĐÃ LƯU {path} (main.py tự dùng).")
+    print("   Kiểm tra lại: đưa robot về vạch, chạy lại lệnh này – lần này phải lệch ≤ 1–2 cm.")
+    if abs(math.degrees(th)) > 5 or abs(side) > 0.05:
+        print("   Lưu ý: robot đi lệch – xem tải đã đặt GIỮA xe chưa, sàn có ướt/trơn một bên không.")
+
+
 def cmd_ident(link, args):
     print("NHẬN DẠNG ĐỘNG CƠ – kê robot lên để bánh quay tự do" if not args.on_floor
           else "NHẬN DẠNG ĐỘNG CƠ – trên sàn (robot sẽ chạy thẳng ~1 m)")
@@ -1063,6 +1166,9 @@ def main():
     p = sub.add_parser("load"); p.add_argument("--speed", type=float, default=0.15)
     p.add_argument("--seconds", type=float, default=2.5); p.add_argument("--load", type=float, default=25.0)
     p.add_argument("--max-turn", type=float, default=30.0)
+    p = sub.add_parser("di", help="đi thẳng đúng --dai mét theo encoder, nhập số đo thước -> hệ số quãng đường")
+    p.add_argument("--dai", type=float, default=1.0, help="quãng đường (m), mặc định 1.0")
+    p.add_argument("--speed", type=float, default=0.10, help="tốc độ (m/s), mặc định 0.10")
     p = sub.add_parser("ident"); p.add_argument("--duty", type=float, default=0.5); p.add_argument("--on-floor", action="store_true")
     p = sub.add_parser("step")
     p.add_argument("--wheel", type=int, default=0)
@@ -1080,7 +1186,8 @@ def main():
         return 1
     link = connect(args.port, allow_sniffer=(args.cmd == "params"))
     try:
-        {"dir": cmd_dir, "count": cmd_count, "live": cmd_live, "enc": cmd_enc, "fix": cmd_fix, "pattern": cmd_pattern, "load": cmd_load, "ident": cmd_ident,
+        {"dir": cmd_dir, "count": cmd_count, "live": cmd_live, "enc": cmd_enc, "fix": cmd_fix, "pattern": cmd_pattern, "load": cmd_load,
+         "di": cmd_di, "ident": cmd_ident,
          "step": cmd_step, "tune": cmd_tune, "params": cmd_params, "imu": cmd_imu}[args.cmd](link, args)
     except KeyboardInterrupt:
         print("\nDừng.")

@@ -681,14 +681,15 @@ class Mission:
     def _track_travel(self, pose, dt: float) -> None:
         """Cộng dồn quãng đường TIẾN (theo hướng robot): từ odometry nếu có, không thì từ lệnh."""
         self._pose = pose
+        k = getattr(self.cfg, "ODOM_SCALE", 1.0)        # hiệu chỉnh: quãng đường thật / encoder
         if pose is not None:
             if self._prev_pose is not None:
                 dx, dy = pose[0] - self._prev_pose[0], pose[1] - self._prev_pose[1]
-                self._s += dx * math.cos(pose[2]) + dy * math.sin(pose[2])
+                self._s += k * (dx * math.cos(pose[2]) + dy * math.sin(pose[2]))
             self._prev_pose = pose
         else:
             self._prev_pose = None
-            self._s += self._last_vx_out * dt
+            self._s += k * self._last_vx_out * dt
 
     def _lane_wz(self, yaw: Optional[float]) -> float:
         """Giữ hướng thẳng như lúc nhấn START: la bàn nếu có, không thì góc odometry."""
