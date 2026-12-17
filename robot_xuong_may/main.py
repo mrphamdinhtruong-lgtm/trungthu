@@ -155,6 +155,7 @@ class RobotApp:
         self._fps = 0.0
         self._last_loop = time.monotonic()
         self._last_world_step = time.monotonic()
+        self._blk_cnt = 0                          # số khung liên tiếp camera bị che
         self._t_start = time.monotonic()
         self.expected_hash = fwconfig.config_hash(cfg)
         self._build()
@@ -427,6 +428,11 @@ class RobotApp:
         frame, t_frame = self.camera.read()
         cam_ok = frame is not None and (now - t_frame) < cfg.CAMERA_TIMEOUT_S
         dets = self.detector.detect(frame) if cam_ok else []
+        blocked = False
+        if cam_ok and getattr(cfg, "CAM_BLOCK_ENABLE", False) and self.world is None:
+            from robot.floor import frame_blocked
+            blocked = frame_blocked(frame, cfg.CAM_BLOCK_STD, cfg.CAM_BLOCK_DARK)[0]
+        self._blk_cnt = self._blk_cnt + 1 if blocked else 0
 
         tel = self.link.telemetry
         yaw = self._yaw(tel, now)
@@ -469,7 +475,8 @@ class RobotApp:
             elif self.mission.state == St.IDLE and not faults:
                 self._auto_pending = False
                 self.mission.start()
-        out = self.mission.update(now, dets, yaw, faults, free=free, route=route, pose=pose)
+        out = self.mission.update(now, dets, yaw, faults, free=free, route=route, pose=pose,
+                                  cam_blocked=self._blk_cnt >= cfg.CAM_BLOCK_FRAMES)
         # chỉ học màu sàn khi đang TIẾN trên đường trống (vùng tham chiếu chắc chắn là sàn)
         self._learn_floor = bool(out.drive and out.vx > 0.05 and out.state in (St.FOLLOW, St.APPROACH, St.MANUAL)
                                  and (out.obstacle_dist is None or out.obstacle_dist > 1.3))

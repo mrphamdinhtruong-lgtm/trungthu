@@ -151,3 +151,38 @@ def test_lane_ignores_far_misdetection_of_same_class():
     # khung lạc (trụ xa 3 m) sau khi đã ước lượng -> bị loại, không kéo điểm dừng ra xa
     m.update(1.0, [Detection("tram_1", 0.9, 0.60, 0.49, 0.605, 0.51)], None, {}, pose=(0.0, 0.0, 0.0))
     assert m._lane_remaining == pytest.approx(expect, abs=0.01)
+
+
+def test_frame_blocked_detects_covered_camera():
+    import numpy as np
+    from robot.floor import frame_blocked
+    rng = np.random.default_rng(0)
+    dark = np.full((480, 640, 3), 6, np.uint8)                      # tay che ống kính
+    flat = np.full((480, 640, 3), 180, np.uint8)                    # tường trắng áp sát
+    scene = rng.integers(0, 255, (480, 640, 3), dtype=np.uint8)     # cảnh bình thường
+    assert frame_blocked(dark, 12.0, 15.0)[0]
+    assert frame_blocked(flat, 12.0, 15.0)[0]
+    assert not frame_blocked(scene, 12.0, 15.0)[0]
+    assert not frame_blocked(None, 12.0, 15.0)[0]
+
+
+def test_lane_stops_while_camera_blocked_then_resumes():
+    cfg = lane_cfg()
+    m = Mission(cfg)
+    m.update(0.0, [])
+    m.start()
+    t, x = 0.0, 0.0
+    for _ in range(5):                                   # đang bò thẳng tìm trụ
+        t += 0.25
+        out = m.update(t, [], None, {}, pose=(x, 0.0, 0.0))
+    assert m.state == St.SEARCH and out.vx > 0
+    for _ in range(3):                                   # che camera
+        t += 0.25
+        out = m.update(t, [], None, {}, pose=(x, 0.0, 0.0), cam_blocked=True)
+    assert m.state == St.OBSTACLE and out.vx == 0.0 and not out.drive
+    assert "Camera bị che" in out.subtitle
+    t_free = t
+    while t - t_free < cfg.OBST_CLEAR_S + 0.6:          # bỏ tay ra -> chạy tiếp sau OBST_CLEAR_S
+        t += 0.25
+        out = m.update(t, [], None, {}, pose=(x, 0.0, 0.0))
+    assert m.state == St.SEARCH and out.vx > 0

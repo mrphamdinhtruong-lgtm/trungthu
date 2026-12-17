@@ -39,6 +39,18 @@ FLOOR_PRESETS = {
 }
 
 
+def frame_blocked(frame_bgr, std_thr: float, dark_thr: float) -> Tuple[bool, float, float]:
+    """Camera bị che / vật áp sát ống kính: ảnh gần như MỘT MÀU (độ tương phản thấp) hoặc TỐI ĐEN.
+    Trả về (bị che?, độ sáng trung bình, độ tương phản)."""
+    if frame_bgr is None or getattr(frame_bgr, "size", 0) == 0:
+        return False, 0.0, 0.0
+    g = np.asarray(frame_bgr[::8, ::8], dtype=np.float32)
+    if g.ndim == 3:
+        g = g.mean(axis=2)
+    mean, std = float(g.mean()), float(g.std())
+    return (std < std_thr or mean < dark_thr), mean, std
+
+
 @dataclass
 class FreeSpace:
     """Kết quả quét sàn: mỗi "tia" (cột ảnh) cho khoảng cách tới vật cản gần nhất."""

@@ -117,6 +117,7 @@ class Mission:
         # vật cản
         self._obst_frames = 0
         self._last_obst_t = -1e9
+        self._cam_block = False                 # camera đang bị che (main.py báo)
         # tìm trạm
         self._confirm = 0
         self._search_time = 0.0
@@ -426,7 +427,7 @@ class Mission:
 
     def update(self, now: float, dets: Sequence[Detection], yaw_deg: Optional[float] = None,
                faults: Optional[Dict[str, str]] = None, free=None, route=None,
-               pose=None) -> MissionOutput:
+               pose=None, cam_blocked: bool = False) -> MissionOutput:
         """free : FreeSpace (sàn trống) hoặc None
         route: RouteGuidance (lộ trình đã dạy) hoặc None
         pose : (x, y, θ) từ odometry – để nhớ vật cản đã ra khỏi tầm nhìn"""
@@ -468,7 +469,8 @@ class Mission:
         floor_hit = bool(self.cfg.FLOOR_STOP_ENABLE and self._navpts is not None and moving
                          and (ctx in (St.FOLLOW, St.APPROACH, St.MANUAL) or (self.lane and ctx == St.SEARCH))
                          and (lane_d < self._free_stop_distance(ctx) or plan_blocked))
-        if obst is not None or floor_hit:
+        self._cam_block = bool(cam_blocked) and getattr(self.cfg, "CAM_BLOCK_ENABLE", True)
+        if obst is not None or floor_hit or self._cam_block:
             self._obst_frames += 1
             self._last_obst_t = now
         else:
@@ -787,8 +789,8 @@ class Mission:
                 v = max(c.V_APPROACH_MIN, 0.5 * v)
         out.vx, out.vy, out.wz = v, vy, self._lane_wz(yaw)
         if det is not None:
-            side = abs(self._lane_y) if self._lane_y is not None else float("nan")
-            out.subtitle = f"Đi thẳng tới cạnh trạm – còn {remaining:.2f} m, trụ cách ngang {side:.2f} m"
+            side = f", trụ cách ngang {abs(self._lane_y):.2f} m" if self._lane_y is not None else ""
+            out.subtitle = f"Đi thẳng tới cạnh trạm – còn {remaining:.2f} m{side}"
         else:
             out.subtitle = f"Trụ đã khuất khỏi camera – đi nốt {remaining:.2f} m theo encoder"
 
@@ -885,7 +887,9 @@ class Mission:
             return
         out.title = "GẶP VẬT CẢN – ROBOT DỪNG"
         wait = max(0.0, c.OBST_CLEAR_S - clear_for)
-        if blocking or clear_for < 0.05:
+        if self._cam_block:
+            out.subtitle = f"Camera bị che / vật sát trước mặt – chờ dọn đường... (đích: {self.station_name()})"
+        elif blocking or clear_for < 0.05:
             od = out.obstacle_dist
             where = f"cách {od:.1f} m – " if od is not None and od < 5 else ""
             out.subtitle = f"Vật cản {where}đang chờ dọn đường... (đích: {self.station_name()})"

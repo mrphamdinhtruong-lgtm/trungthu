@@ -236,6 +236,11 @@ OBST_CONF = 0.50                    # Ngưỡng tin cậy vật cản
 OBST_STOP_DISTANCE_M = 0.80         # Vật cản trong LÀN ĐƯỜNG robot (bề rộng thật) gần hơn khoảng này -> DỪNG
                                     # (khoảng cách ước lượng từ mép dưới khung = điểm chạm sàn)
 OBST_ON_FRAMES = 2                  # Số khung liên tiếp thấy vật cản mới dừng (chống báo giả)
+CAM_BLOCK_ENABLE = True             # Camera BỊ CHE / vật áp sát ống kính (ảnh gần như 1 màu hoặc tối đen) -> VẬT CẢN, dừng.
+                                    # Vẫn hoạt động khi tắt nhận diện sàn (--no-floor)
+CAM_BLOCK_STD = 12.0                # Độ tương phản ảnh (độ lệch chuẩn độ sáng 0..255) dưới mức này = ảnh 1 màu (bị che)
+CAM_BLOCK_DARK = 15.0               # Độ sáng trung bình dưới mức này = tối đen (bị che)
+CAM_BLOCK_FRAMES = 2                # Số khung liên tiếp bị che mới dừng
 OBST_CLEAR_S = 1.5                  # Vật cản biến mất liên tục bao lâu mới chạy tiếp
 OBST_CHECK_IN_SEARCH = True         # Kiểm tra vật cản cả khi đang quay tìm trạm
 OBST_CHECK_IN_MANUAL = True         # Chế độ tay: chặn lệnh tiến khi có vật cản
