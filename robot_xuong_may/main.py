@@ -31,10 +31,12 @@ from __future__ import annotations
 
 import argparse
 import logging
+import math
 import signal
 import sys
 import time
 from pathlib import Path
+from typing import Optional
 
 PROJECT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(PROJECT_DIR))
@@ -67,6 +69,8 @@ def parse_args():
     ap.add_argument("--no-gui", action="store_true", help="không mở cửa sổ giao diện")
     ap.add_argument("--fullscreen", action="store_true", help="giao diện toàn màn hình")
     ap.add_argument("--auto-start", action="store_true", help="tự chạy lộ trình khi khởi động")
+    ap.add_argument("--start-delay", type=float, default=0.0, metavar="GIÂY",
+                    help="--auto-start: đếm ngược bấy nhiêu giây trên màn hình rồi mới chạy (tự chạy khi bật nguồn)")
     ap.add_argument("--port", default=None, help="cổng serial Arduino (mặc định theo config)")
     ap.add_argument("--model", default=None, help="đường dẫn mô hình YOLO")
     ap.add_argument("--video", default=None, help="dùng file video thay camera (thử nghiệm)")
@@ -265,7 +269,11 @@ class RobotApp:
                 self.model_ok = False
             # --- Góc quay: theo HEADING_SENSOR (config.py mục [H0]) ---
             sensor = getattr(cfg, "HEADING_SENSOR", "mpu6050_i2c")
-            if sensor == "mpu6050_i2c" and cfg.IMU_ENABLE:
+            if a.no_compass:
+                # --no-compass: KHÔNG dùng la bàn / con quay -> không báo lỗi la bàn; đi thẳng theo encoder + camera
+                self.yaw_src = "off"
+                log.info("Tắt la bàn (--no-compass): giữ hướng bằng encoder 4 bánh + camera")
+            elif sensor == "mpu6050_i2c" and cfg.IMU_ENABLE:
                 self.yaw_src = "imu"
                 who = (getattr(self.link, "info", None) or {}).get("imu", 0)
                 if who:
@@ -331,6 +339,8 @@ class RobotApp:
         # tự chạy: nếu lúc khởi động có lỗi tạm (Arduino / camera chưa sẵn sàng) thì chạy ngay khi hết lỗi,
         # nhưng chỉ trong AUTO_START_WINDOW_S đầu – quá lâu thì không tự chạy bất ngờ (an toàn)
         self._auto_pending = bool(a.auto_start and self.model_ok)   # START ở vòng lặp đầu tiên không có lỗi
+        self._auto_delay = max(0.0, float(getattr(a, "start_delay", 0.0) or 0.0))
+        self._auto_at: Optional[float] = None       # thời điểm sẽ tự chạy (đang đếm ngược)
 
     def _wait_first_frame(self, timeout: float = 5.0):
         t0 = time.monotonic()
@@ -509,18 +519,37 @@ class RobotApp:
 
         faults = self._faults(now, cam_ok)
         if self._auto_pending:
-            if now - self._t_start > AUTO_START_WINDOW_S:
+            if self._auto_at is None and now - self._t_start > AUTO_START_WINDOW_S:
                 self._auto_pending = False
                 log.warning("Lỗi khởi động kéo dài quá %.0f s – KHÔNG tự chạy (khắc phục rồi khởi động lại)",
                             AUTO_START_WINDOW_S)
-            elif self.mission.state == St.IDLE and not faults:
+            elif self.mission.state != St.IDLE:
+                self._auto_pending = False           # đã chạy tay / dừng khẩn trong lúc đếm ngược
+            elif faults:
+                self._auto_at = None                 # có lỗi trong lúc đếm ngược -> đếm lại khi hết lỗi
+            elif self._auto_at is None:
+                self._auto_at = now + self._auto_delay
+                if self._auto_delay > 0:
+                    log.info("Tự chạy sau %.0f s", self._auto_delay)
+            if self._auto_pending and self._auto_at is not None and now >= self._auto_at:
                 self._auto_pending = False
+                self._auto_at = None
                 self.mission.start()
         out = self.mission.update(now, dets, yaw, faults, free=free, route=route, pose=pose,
                                   cam_blocked=self._blk_cnt >= cfg.CAM_BLOCK_FRAMES)
         # chỉ học màu sàn khi đang TIẾN trên đường trống (vùng tham chiếu chắc chắn là sàn)
         self._learn_floor = bool(out.drive and out.vx > 0.05 and out.state in (St.FOLLOW, St.APPROACH, St.MANUAL)
                                  and (out.obstacle_dist is None or out.obstacle_dist > 1.3))
+        if self._auto_pending and out.state == St.IDLE:
+            if self._auto_at is not None:
+                left = max(0, int(math.ceil(self._auto_at - now)))
+                out.title = f"ROBOT TỰ CHẠY SAU {left} GIÂY"
+                out.subtitle = "Đứng tránh xa phía trước robot – dừng khẩn: tắt aptomat"
+                out.level = "warn"
+            else:
+                out.title = "ĐANG CHỜ SẴN SÀNG ĐỂ TỰ CHẠY"
+                out.subtitle = "Chờ Arduino / camera: " + "; ".join(faults.values()) if faults else "Đang khởi động..."
+                out.level = "warn"
         if self.routes is not None and self.routes.teaching and self._teach_leg:
             n, dist = self.routes.teach_info()
             a, b = self._teach_leg
@@ -552,7 +581,8 @@ class RobotApp:
             warnings.append(f"Pin yếu: {tel.vbat:.1f} V")
         info = {"vbat": tel.vbat if tel.vbat > 5.0 else None, "yaw": yaw, "rpm": tel.rpm,
                 "yaw_label": {"imu": "Góc quay (MPU-6050)", "le_compass_v2": "La bàn LE COMPASS V2",
-                              "le_compass_v2_off": "La bàn LE COMPASS V2"}.get(
+                              "le_compass_v2_off": "La bàn LE COMPASS V2",
+                              "off": "La bàn (TẮT – đi theo encoder)"}.get(
                     self.yaw_src, "Hướng la bàn"),
                 "ctrl": MODE_NAMES.get(tel.mode, "?"), "fps": self._fps,
                 "yolo_ms": getattr(self.detector, "last_ms", 0.0), "warnings": warnings,

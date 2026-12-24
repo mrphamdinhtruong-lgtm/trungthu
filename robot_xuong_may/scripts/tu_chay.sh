@@ -10,8 +10,8 @@
 #    bash scripts/tu_chay.sh log        xem robot đang làm gì (Ctrl+C để thoát xem, robot vẫn chạy)
 #    bash scripts/tu_chay.sh trangthai  đang bật / tắt, đang chạy hay không
 #
-#  Mặc định chạy: main.py --no-gui --auto-start --no-compass --speed 0.6 --lane --no-floor --web 8000
-#  (xem màn hình robot trên laptop cùng Wi-Fi: http://<IP Pi>:8000 – IP xem bằng: hostname -I)
+#  Mặc định chạy: main.py --auto-start --start-delay 10 --no-compass --speed 0.6 --lane --no-floor --web 8000
+#  + tự hiện toàn màn hình nếu Pi có màn hình (không có thì vẫn chạy, xem qua http://<IP Pi>:8000)
 #  Thêm tùy chọn, ví dụ:  bash scripts/tu_chay.sh bat --no-floor --lane-side trai
 # =============================================================================
 set -euo pipefail
@@ -20,7 +20,7 @@ SVC=robot-tu-chay
 UNIT=/etc/systemd/system/$SVC.service
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ME="${SUDO_USER:-$(id -un)}"        # lỡ chạy bằng sudo vẫn dùng tài khoản thường
-DEFAULT_ARGS="--no-gui --auto-start --no-compass --speed 0.6 --lane --no-floor --web 8000"
+DEFAULT_ARGS="--auto-start --start-delay 10 --no-compass --speed 0.6 --lane --no-floor --web 8000"
 
 cmd="${1:-trangthai}"
 [ $# -gt 0 ] && shift
@@ -51,9 +51,8 @@ Type=simple
 User=$ME
 WorkingDirectory=$DIR
 Environment=PYTHONUNBUFFERED=1
-# chờ USB (Arduino) và camera sẵn sàng sau khi Pi khởi động
-ExecStartPre=/bin/sleep 8
-ExecStart=$DIR/.venv/bin/python main.py $ARGS
+# _run: chờ Arduino + màn hình desktop, thử mở cửa sổ (không được thì chạy không màn hình), rồi chạy main.py
+ExecStart=/bin/bash $DIR/scripts/tu_chay.sh _run $ARGS
 # lỗi (vd chưa thấy Arduino) -> thử lại sau 5 s
 Restart=on-failure
 RestartSec=5
@@ -67,9 +66,10 @@ EOF
         sudo systemctl daemon-reload
         sudo systemctl enable "$SVC" >/dev/null 2>&1
         echo
-        echo "ĐÃ BẬT TỰ CHẠY. Từ lần bật nguồn sau: bật aptomat -> khoảng 40–60 s -> robot tự đi."
+        echo "ĐÃ BẬT TỰ CHẠY. Từ lần bật nguồn sau: bật aptomat -> Pi khởi động ~40–60 s"
+        echo "  -> màn hình đếm ngược 'ROBOT TỰ CHẠY SAU 10 GIÂY' -> robot tự đi trạm 1 -> 2 -> 3."
         echo "  - Đặt robot đúng vị trí xuất phát TRƯỚC khi bật aptomat."
-        echo "  - Dừng khẩn: tắt aptomat / công tắc động cơ."
+        echo "  - Dừng khẩn: tắt aptomat."
         echo "  - Muốn thử động cơ, nạp firmware: bash scripts/tu_chay.sh dung   (hoặc tat để tắt hẳn)"
         echo "  - Chạy ngay không cần khởi động lại Pi: bash scripts/tu_chay.sh chay"
         ;;
@@ -77,6 +77,41 @@ EOF
         need_unit
         sudo systemctl restart "$SVC"
         echo "Robot sẽ tự đi sau khoảng 15–20 s. Xem nó đang làm gì: bash scripts/tu_chay.sh log"
+        ;;
+    _run)
+        # Dịch vụ systemd gọi (không chạy tay). Chờ Arduino tối đa 30 s, màn hình desktop tối đa 45 s.
+        cd "$DIR"
+        for i in $(seq 1 "${TU_CHAY_CHO_ARDUINO:-30}"); do ls /dev/ttyACM* /dev/ttyUSB* >/dev/null 2>&1 && break; sleep 1; done
+        ls /dev/ttyACM* /dev/ttyUSB* >/dev/null 2>&1 || echo "Chưa thấy Arduino sau 30 s – vẫn chạy (chương trình tự thử lại)"
+        RT="/run/user/$(id -u)"
+        for i in $(seq 1 "${TU_CHAY_CHO_MAN_HINH:-45}"); do
+            ls "$RT"/wayland-* /tmp/.X11-unix/X0 >/dev/null 2>&1 && break
+            sleep 1
+        done
+        GUI="--no-gui"
+        if ls "$RT"/wayland-* /tmp/.X11-unix/X0 >/dev/null 2>&1; then
+            sleep 3                     # desktop vừa lên: chờ thêm chút cho ổn định
+            if timeout 25 "$DIR/.venv/bin/python" - <<'PY' >/dev/null 2>&1
+import sys
+sys.path.insert(0, ".")
+from robot.display import find_display
+if not find_display():
+    sys.exit(1)
+import cv2
+cv2.namedWindow("kiem_tra_man_hinh", cv2.WINDOW_NORMAL)
+cv2.waitKey(200)
+cv2.destroyAllWindows()
+PY
+            then
+                GUI="--fullscreen"
+            fi
+        fi
+        if [ "$GUI" = "--fullscreen" ]; then
+            echo "Có màn hình -> hiện toàn màn hình"
+        else
+            echo "Không mở được màn hình -> chạy không màn hình (xem qua trình duyệt: http://$(hostname -I | awk '{print $1}'):8000)"
+        fi
+        exec "$DIR/.venv/bin/python" main.py $GUI "$@"
         ;;
     dung)
         need_unit
