@@ -263,3 +263,37 @@ def test_parse_plan_accepts_common_typing():
     c = make_cfg(ROUTE=(1, 2, 3))
     msg = main.apply_lane(c, None, None, None, "1.5,1.4,1.4")
     assert c.LANE_PLAN_M == (1.5, 1.4, 1.4) and "camera→trụ 1 1.50 m" in msg
+
+
+def test_lane_map_reports_robot_and_pillar_positions():
+    """Bản đồ đường đi cho màn hình: trụ theo số đo thước, trụ đã qua / đang tới / đang dừng, quãng đã đi."""
+    cfg = lane_cfg(LANE_PLAN_M=(1.5, 1.2, 1.2))
+    m = Mission(cfg)
+    out = m.update(0.0, [])
+    assert [p["pos"] for p in out.lane_map["pillars"]] == pytest.approx([1.5, 2.7, 3.9])   # trước khi chạy
+    arrivals, m, world, *_ = run_lane(cfg, first=1.5)
+    lm = m.update(999.0, [], None, {}, pose=(world.x, world.y, world.th)).lane_map
+    assert lm["done"] and [p["state"] for p in lm["pillars"]] == ["done"] * 3
+    assert lm["s"] == pytest.approx(3.9 - cfg.LANE_STOP_X_M, abs=0.12)
+    for p, real in zip(lm["pillars"], (1.5, 2.7, 3.9)):
+        assert p["pos"] == pytest.approx(real, abs=0.12)
+
+
+def test_display_draws_lane_map():
+    import numpy as np
+    from robot.display import Display
+    from robot.mission import MissionOutput
+    cfg = lane_cfg()
+    d = Display(cfg, gui=False)
+    lm = {"s": 2.1, "y": 0.02, "side": 1, "offset": 0.4, "stop_x": -0.12, "remaining": 0.9, "done": False,
+          "pillars": [{"sid": 1, "pos": 1.5, "state": "done", "seen": False},
+                      {"sid": 2, "pos": 2.9, "state": "target", "seen": True},
+                      {"sid": 3, "pos": None, "state": "todo", "seen": False}]}
+    out = MissionOutput(state=St.APPROACH, station=2, title="ĐANG DI CHUYỂN ĐẾN TRẠM 2", route=[1, 2, 3],
+                        route_idx=1, lane_map=lm)
+    img = d.compose(np.zeros((360, 640, 3), np.uint8), [], out, {})
+    panel = img[:, int(img.shape[1] * 0.6):]
+    robot_yellow = (np.abs(panel.astype(int) - np.array([79, 213, 255])).sum(axis=2) < 30).sum()
+    assert robot_yellow > 50                                   # có vẽ robot (vàng) trên bản đồ
+    out.lane_map = {"bad": 1}                                  # dữ liệu hỏng -> không làm dừng giao diện
+    d.compose(np.zeros((360, 640, 3), np.uint8), [], out, {})

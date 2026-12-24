@@ -353,10 +353,17 @@ class Display:
             py += 76
             draw.text((px, py), self._txt("Mời bỏ rác / vải vụn"), font=self._font(17), fill=(220, 220, 220))
             py += 26
-        elif out.distance is not None:
+        elif out.distance is not None and not out.lane_map:
             draw.text((px, py), self._txt(f"Khoảng cách: {out.distance:.2f} m"), font=self._font(18),
                       fill=(144, 202, 249))
             py += 28
+        if out.lane_map:
+            try:
+                py = self._draw_lane_map(draw, px, py, pw, out)
+            except Exception as exc:                       # vẽ bản đồ lỗi không được làm dừng robot
+                if not getattr(self, "_map_err", False):
+                    log.warning("Không vẽ được bản đồ đường đi: %s", exc)
+                    self._map_err = True
 
         lines: List[Tuple[str, Tuple[int, int, int]]] = []
         mode_txt = {St.MANUAL: "TAY", St.ESTOP: "DỪNG KHẨN"}.get(out.state, "TỰ ĐỘNG")
@@ -377,10 +384,12 @@ class Display:
                "none": "chỉ YOLO"}.get(out.nav, "")
         if out.route_kf:
             nav = f"lộ trình {out.route_kf}" + (f" | {nav}" if nav else "")
-        if nav:
+        if nav and not out.lane_map:
             lines.append((f"Dẫn đường: {nav}", (144, 202, 249) if out.nav != "avoid" else (255, 183, 77)))
         free = info.get("free")
-        if info.get("floor_enabled"):
+        if out.lane_map and not info.get("floor_enabled"):
+            pass                                           # làn thẳng: nhường chỗ cho bản đồ đường đi
+        elif info.get("floor_enabled"):
             if free is not None and getattr(free, "learned", False):
                 od = out.obstacle_dist
                 lines.append(("Sàn: đã học" + (f" | vật cản {od:.1f} m" if od is not None and od < 5 else ""),
@@ -389,7 +398,7 @@ class Display:
                 lines.append(("Sàn: CHƯA HỌC – nhấn F khi phía trước trống", (255, 183, 77)))
         else:
             lines.append(("Sàn: TẮT (chạy với --no-floor)", (200, 200, 200)))
-        if info.get("legs") is not None:
+        if info.get("legs") is not None and not out.lane_map:
             legs = info["legs"]
             lines.append(("Lộ trình đã dạy: " + (", ".join(f"{a}→{b}" for a, b in legs) if legs else "chưa có"),
                           (200, 200, 200)))
@@ -413,6 +422,92 @@ class Display:
         draw.text((8, H - footer_h + 6), t, font=f, fill=(170, 175, 180))
 
         return cv2.cvtColor(np.asarray(img), cv2.COLOR_RGB2BGR)
+
+    def _draw_lane_map(self, draw, px: int, py: int, pw: int, out: MissionOutput) -> int:
+        """BẢN ĐỒ ĐƯỜNG ĐI (nhìn từ trên, robot chạy từ trái sang phải): vạch xuất phát, đường đã đi (xanh),
+        đường còn lại (nét đứt), các trụ (xám = đã qua, xanh = đang tới, lá = đang dừng), robot (vàng),
+        cờ đỏ = điểm dừng sắp tới. Trả về toạ độ y bên dưới bản đồ."""
+        m = out.lane_map
+        pills = m["pillars"]
+        s = float(m["s"])
+        side, off = int(m.get("side", 1)), float(m.get("offset", 0.4))
+        known = [p["pos"] for p in pills if p["pos"] is not None]
+        spacing = 1.2
+        if len(known) >= 2:
+            spacing = max(0.5, (known[-1] - known[0]) / max(1, len(known) - 1))
+        pos, last = [], 0.0                                     # trụ chưa biết vị trí: vẽ cách đều, có dấu ?
+        for p in pills:
+            v = p["pos"] if p["pos"] is not None else last + spacing
+            pos.append(v)
+            last = v
+        x_min, x_max = -0.45, max(pos + [s]) + 0.45
+        draw.text((px, py), self._txt("ĐƯỜNG ĐI (nhìn từ trên xuống)"), font=self._font(16), fill=(160, 170, 180))
+        py += 22
+        box_h = 118
+        draw.rounded_rectangle([px - 4, py, px + pw + 4, py + box_h], radius=8, fill=(30, 33, 38))
+        k = (pw - 16) / (x_max - x_min)                         # px trên 1 m
+        k = min(k, 60.0 / max(off, 0.2))                        # trụ không văng khỏi khung theo chiều ngang
+        X = lambda v: int(px + 8 + (v - x_min) * k)             # noqa: E731
+        yc = py + box_h // 2 - (side * 8)                       # đường đi; trụ bên phải nằm DƯỚI đường
+        ytr = int(yc + side * off * k)
+        # đường đã đi / còn lại
+        draw.line([X(0), yc, X(max(0.0, s)), yc], fill=(102, 187, 106), width=4)
+        xa, xb = X(max(0.0, s)), X(x_max - 0.1)
+        for xx in range(xa, xb, 10):
+            draw.line([xx, yc, min(xx + 5, xb), yc], fill=(120, 125, 132), width=2)
+        draw.line([X(0), yc - 14, X(0), yc + 14], fill=(220, 220, 220), width=2)
+        draw.text((X(0) - 8, yc - 32 if side > 0 else yc + 16), self._txt("XP"), font=self._font(12),
+                  fill=(200, 200, 200))
+        # trụ
+        r = 11
+        for p, v in zip(pills, pos):
+            cx = X(v)
+            st = p["state"]
+            fill = {"done": (90, 94, 100), "here": LEVEL_COLORS["wait"], "target": LEVEL_COLORS["move"]}.get(
+                st, (52, 56, 64))
+            outline = (255, 255, 255) if st in ("target", "here") else (130, 130, 130)
+            draw.ellipse([cx - r, ytr - r, cx + r, ytr + r], fill=fill, outline=outline,
+                         width=3 if st == "target" else 2)
+            lab = str(p["sid"])
+            fw = draw.textlength(lab, font=self._font(14))
+            draw.text((cx - fw / 2, ytr - 9), lab, font=self._font(14), fill=(255, 255, 255))
+            note = "?" if p["pos"] is None else f"{v:.2f}"
+            fw = draw.textlength(note, font=self._font(12))
+            draw.text((cx - fw / 2, ytr + side * (r + 3) - (14 if side < 0 else 0)), note, font=self._font(12),
+                      fill=(170, 175, 180))
+            if st == "target" and p["pos"] is not None:         # cờ đỏ: camera robot sẽ dừng ở đây
+                fx = X(v - float(m.get("stop_x", -0.12)))
+                draw.line([fx, yc - 16, fx, yc + 4], fill=(239, 83, 80), width=2)
+                draw.polygon([(fx, yc - 16), (fx + 10, yc - 12), (fx, yc - 8)], fill=(239, 83, 80))
+        # robot: mép trước (camera) ở vị trí s, rộng ~0,30 m
+        ylat = m.get("y") or 0.0
+        ry = int(yc - ylat * k)
+        L, Wb = 0.30, 0.30
+        x1, x2 = X(s - L), X(s)
+        hw = max(5, int(Wb * k / 2))
+        draw.rectangle([x1, ry - hw, x2, ry + hw], fill=(255, 213, 79), outline=(40, 40, 40), width=1)
+        draw.polygon([(x2, ry - hw), (x2 + max(6, hw // 2), ry), (x2, ry + hw)], fill=(255, 160, 0))
+        py += box_h + 6
+        # dòng tóm tắt
+        tgt = next((p for p in pills if p["state"] in ("target", "here")), None)
+        sub = ""
+        if m.get("done"):
+            msg = f"HOÀN THÀNH – đã đi {s:.2f} m"
+        elif tgt is not None and tgt["state"] == "here":
+            msg = f"Đang dừng ở TRẠM {tgt['sid']} – đã đi {s:.2f} m"
+        elif tgt is not None and m.get("remaining") is not None:
+            msg = f"Đã đi {s:.2f} m – còn {max(0.0, m['remaining']):.2f} m tới TRẠM {tgt['sid']}"
+            sub = "Camera: đang thấy trụ" if tgt["seen"] else "Camera chưa thấy trụ – đi theo quãng đường đã đo"
+        else:
+            msg = f"Đã đi {s:.2f} m"
+        t, f = self._fit(draw, msg, pw, 16)
+        draw.text((px, py), t, font=f, fill=(255, 224, 130))
+        py += 22
+        if sub:
+            t, f = self._fit(draw, sub, pw, 14)
+            draw.text((px, py), t, font=f, fill=(165, 214, 167) if tgt["seen"] else (255, 183, 77))
+            py += 20
+        return py + 4
 
     def _draw_floor(self, cam, free, cam_w: int, cam_h: int) -> None:
         """Tô vùng sàn trống, chấm chân vật cản, vẽ làn đường robot + vạch dừng."""

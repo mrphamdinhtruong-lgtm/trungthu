@@ -76,6 +76,7 @@ class MissionOutput:
     nav_theta: Optional[float] = None      # hướng khe trống được chọn (rad)
     route_kf: Optional[str] = None         # tiến độ lộ trình đã dạy, vd "12/40"
     obstacle_dist: Optional[float] = None  # khoảng cách vật cản gần nhất trong làn (m)
+    lane_map: Optional[dict] = None        # chế độ làn: bản đồ đường đi (robot, các trụ) để vẽ trên màn hình
 
 
 class Mission:
@@ -158,6 +159,9 @@ class Mission:
         self._lane_prev_P: Optional[float] = None   # vị trí trụ vừa dừng (gốc cho chặng sau)
         self._lane_P: Optional[float] = None        # vị trí trụ đang dùng để dừng
         self._lane_nvis = 0                         # số lần camera đo được trụ đích trong chặng
+        self._lane_origin = 0.0                     # _s lúc nhấn START (vạch xuất phát)
+        self._lane_pose0 = None                     # pose lúc nhấn START (để tính lệch ngang)
+        self._lane_done: Dict[int, float] = {}      # vị trí các trụ đã dừng (theo _s), khóa = thứ tự trong lộ trình
 
     @property
     def lane(self) -> bool:
@@ -185,6 +189,9 @@ class Mission:
             self._lane_hdg0 = None
             if self.state != St.LOST:
                 self._lane_prev_P = None            # chạy mới: trụ 1 tính từ vị trí xuất phát
+                self._lane_origin = self._s
+                self._lane_pose0 = self._pose
+                self._lane_done = {}
             if self.state == St.DONE:
                 self.route_idx = 0
             self._beep = "start"
@@ -518,6 +525,8 @@ class Mission:
         out.station = self.target
         out.route_idx = self.route_idx
         out.lap = self.lap
+        if self.lane:
+            out.lane_map = self._lane_map_info()
         if self._beep:
             out.beep, self._beep = self._beep, None
         # hướng chuyển động cho lần kiểm tra làn kế tiếp
@@ -732,6 +741,38 @@ class Mission:
         lim = self.cfg.LANE_W_MAX
         return clamp(self.cfg.HEADING_KP * math.radians(err), -lim, lim)
 
+    def _lane_map_info(self) -> dict:
+        """Bản đồ đường đi cho màn hình: vị trí (m, tính từ vạch xuất phát) của robot và từng trụ."""
+        c = self.cfg
+        o = self._lane_origin
+        plan = tuple(getattr(c, "LANE_PLAN_M", ()) or ())
+        y = None
+        if self._pose is not None and self._lane_pose0 is not None:
+            x0, y0, th0 = self._lane_pose0
+            dx, dy = self._pose[0] - x0, self._pose[1] - y0
+            y = -math.sin(th0) * dx + math.cos(th0) * dy        # lệch ngang so với đường xuất phát (+ = trái)
+        started = self.state not in (St.IDLE,) or bool(self._lane_done)
+        pillars, prev = [], 0.0
+        for i, sid in enumerate(self.route):
+            pos, state = None, "todo"
+            if i in self._lane_done:
+                pos = self._lane_done[i] - o
+                state = "here" if (i == self.route_idx and self.state == St.WAIT) else "done"
+            elif i == self.route_idx and started and self.state != St.DONE:
+                P = self._lane_P if self._lane_P is not None else self._lane_plan_P
+                if P is None and self._lane_sw > 0:
+                    P = self._lane_swp / self._lane_sw
+                pos = None if P is None else P - o
+                state = "target"
+            if pos is None and i < len(plan) and prev is not None:
+                pos = prev + float(plan[i])                      # chưa tới: theo số đo bằng thước
+            pillars.append({"sid": sid, "pos": pos, "state": state,
+                            "seen": state == "target" and self._lane_nvis > 0})
+            prev = pos
+        return {"s": self._s - o, "y": y, "side": c.LANE_SIDE, "offset": c.LANE_OFFSET_M,
+                "stop_x": c.LANE_STOP_X_M, "pillars": pillars, "remaining": self._lane_remaining,
+                "done": self.state == St.DONE}
+
     def _lane_target(self, dets: Sequence[Detection]) -> Optional[Detection]:
         """Trụ kế tiếp ở chế độ làn: khung trụ GẦN nhất (to nhất). LANE_ANY_CLASS: số nào cũng nhận (thứ tự
         trạm đã biết). Có số đo bằng thước: bỏ khung nằm xa vị trí trụ đích (trụ sau / vật khác)."""
@@ -847,6 +888,7 @@ class Mission:
         if remaining <= 0.02:
             self._lane_remaining = None
             self._lane_prev_P = P
+            self._lane_done[self.route_idx] = P
             log.info("Đến %s: camera đo được trụ %d lần%s", self.station_name(), self._lane_nvis,
                      "" if plan is None else f" (số đo thước {plan - self._lane_s0:.2f} m, dùng {P - self._lane_s0:.2f} m)")
             self._enter(St.WAIT)
