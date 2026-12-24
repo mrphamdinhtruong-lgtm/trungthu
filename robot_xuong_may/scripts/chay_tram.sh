@@ -136,14 +136,16 @@ echo
 echo "[6] ĐẶT ROBOT Ở VỊ TRÍ XUẤT PHÁT"
 echo "   - 3 trụ thẳng hàng trên 1 đường ron gạch, trụ 1 ở gần nhất, mặt giấy số quay về phía robot."
 echo "   - TÂM robot trên đường ron bên TRÁI cách đường trụ 1 viên gạch (40 cm), cạnh xe song song đường ron."
-echo "   - Tải buộc chặt, KHÔNG đè lên pin, không che camera. Tay đặt sẵn ở công tắc động cơ."
+echo "   - Tải buộc chặt, KHÔNG đè lên pin, không che camera."
 echo "   Robot đi thẳng, dừng khi trụ ngang giữa thân xe (cách bên phải 40 cm), chờ 15 s, đi tiếp."
-echo "   Dừng giữa chừng: Ctrl+C ở đây, hoặc phím K (dừng khẩn) / Esc trên bàn phím Pi."
-read -r -p ">> BẬT công tắc động cơ rồi nhấn Enter để CHẠY..." _ || true
+echo "   DỪNG KHẨN: Ctrl+C ở đây (Arduino tự phanh trong 0,5 s khi mất lệnh từ Pi). Công tắc nguồn chung chỉ"
+echo "   gạt khi thật nguy hiểm – gạt là Pi mất điện đột ngột (dễ hỏng file như lần trước)."
+read -r -p ">> Nhấn Enter là robot CHẠY NGAY..." _ || true
 chay "$PY" main.py --fullscreen --auto-start --no-compass --speed 0.6 --lane --no-floor "${THEM[@]}" "$@"
 
 echo
 echo "================= XONG ================="
+echo "Tắt máy: gõ  sudo poweroff , chờ đèn xanh trên Pi tắt hẳn rồi mới gạt công tắc nguồn."
 echo "Đo giúp ở MỖI trạm rồi gửi người viết code:"
 echo "  1) Robot dừng TRƯỚC hay QUÁ trụ bao nhiêu cm (từ tâm trụ tới vạch giữa thân xe)"
 echo "  2) Khoảng cách NGANG từ tâm trụ tới tâm robot (đúng: 40 cm)"

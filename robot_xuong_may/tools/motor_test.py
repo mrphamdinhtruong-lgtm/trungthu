@@ -369,8 +369,8 @@ def cmd_enc(link, args):
     pairs = []
     all_avg = None
     try:
-        print("Robot phải KÊ LÊN, 4 bánh không chạm sàn. Tay đặt sẵn ở công tắc động cơ.")
-        input(f">> BẬT công tắc động cơ bây giờ rồi nhấn Enter (mỗi bánh chạy duty {duty:.0%} trong {args.seconds:.0f} s)...")
+        print("Robot phải KÊ LÊN, 4 bánh không chạm sàn. Tay đặt sẵn ở bàn phím: Ctrl+C = PHANH.")
+        input(f">> Nhấn Enter là bánh QUAY NGAY (mỗi bánh chạy duty {duty:.0%} trong {args.seconds:.0f} s)...")
         pm.start()
         print("(Nhìn từng lượt: bánh nào quay thật, quay TIẾN hay LÙI)")
         still = measure(1.5)
@@ -470,7 +470,7 @@ def cmd_enc(link, args):
         print(f"  CẢ 4 BÁNH: " + "  ".join(f"{WHEELS[k]} {all_avg[k]:+.1f}" for k in range(4)) + " RPM -> "
               + ("cả 4 encoder có xung" if not weak else f"KHÔNG có xung ở: {', '.join(weak)}"))
     pm.report(["đứng yên"] + [WHEELS[i] for i in wheels] + ["CẶP", "CẢ 4 BÁNH"])
-    print("Đã PHANH 4 bánh. TẮT công tắc động cơ. Nhìn lại: bánh nào KHÔNG quay khi tới lượt -> kiểm tra dây động cơ / L298N.")
+    print("Đã PHANH 4 bánh. Nhìn lại: bánh nào KHÔNG quay khi tới lượt -> kiểm tra dây động cơ / L298N.")
 
 
 def _ask_volts(prompt: str):
@@ -532,7 +532,7 @@ def cmd_fix(link, args):
     print(f"Suốt bài, bánh {name} được lệnh chạy {dname} liên tục (tối đa {args.minutes:g} phút). Gõ q để dừng.")
     print(f"QUE ĐEN: kẹp/giữ cố định ở vít GND của {board} (vít giữa cụm 3 vít nguồn) cho mọi phép đo dưới đây.")
     print(f"Hàng chân điều khiển trên L298N có in chữ: ENA · IN1 · IN2 · IN3 · IN4 · ENB")
-    input(">> BẬT công tắc động cơ rồi nhấn Enter...")
+    input(">> Nhấn Enter là bánh QUAY NGAY (dừng: Ctrl+C)...")
     th = threading.Thread(target=keep_alive, daemon=True)
     th.start()
     try:
@@ -607,7 +607,7 @@ def cmd_fix(link, args):
         th.join()
         link.estop(True)
         time.sleep(0.1)
-        print("Đã PHANH. TẮT công tắc động cơ.")
+        print("Đã PHANH.")
 
 
 def cmd_count(link, args):
@@ -673,9 +673,9 @@ def cmd_load(link, args):
     moves = [("TIẾN", (v, 0.0, 0.0)), ("LÙI", (-v, 0.0, 0.0)), ("SANG TRÁI", (0.0, v, 0.0)), ("SANG PHẢI", (0.0, -v, 0.0))]
     print(f"CHẠY THỬ CÓ TẢI {args.load:g} kg – tốc độ {v:.2f} m/s, mỗi hướng {args.seconds:.1f} s "
           f"(đi ~{v * args.seconds * 100:.0f} cm rồi chạy ngược về).")
-    print("Robot đặt TRÊN SÀN, tải buộc chắc, xung quanh trống ≥ 1,5 m. Tay đặt sẵn ở công tắc / nút dừng khẩn.")
+    print("Robot đặt TRÊN SÀN, tải buộc chắc, xung quanh trống ≥ 1,5 m. Tay đặt sẵn ở bàn phím: Ctrl+C = PHANH.")
     print(f"Robot tự PHANH nếu xoay quá {args.max_turn:g}°. Ctrl+C bất cứ lúc nào = PHANH.")
-    input(">> BẬT công tắc động cơ rồi nhấn Enter để bắt đầu...")
+    input(">> Nhấn Enter là robot CHẠY NGAY (dừng: Ctrl+C)...")
     pm = PiPowerMonitor().start()
     results, aborted = [], None
     try:
@@ -764,7 +764,7 @@ def cmd_load(link, args):
         print(f"  -> Lệch hướng nhiều: {', '.join(drift)} (bài này chưa bật giữ hướng bằng la bàn; chương trình chính sẽ tự bù). "
               "Lệch lớn ở SANG TRÁI/PHẢI: kiểm tra con lăn hình chữ X và tải đặt lệch tâm.")
     pm.report(["đứng yên"] + [m[0] for m in moves])
-    print("Đã PHANH 4 bánh. TẮT công tắc động cơ. Sờ thử tản nhiệt 2 L298N: nóng quá không giữ tay được -> giảm tải / tốc độ.")
+    print("Đã PHANH 4 bánh. Sờ thử tản nhiệt 2 L298N: nóng quá không giữ tay được -> giảm tải / tốc độ.")
 
 
 def _ask_cm(prompt: str):
@@ -800,7 +800,7 @@ def cmd_di(link, args):
     print("  1) Dán băng dính đánh dấu sàn ngay MÉP TRƯỚC bánh trước (hoặc đặt mép trước bánh đúng 1 đường ron gạch).")
     print("  2) Sau khi robot dừng: đo từ vạch đánh dấu tới MÉP TRƯỚC bánh trước (cùng bánh đó) bằng thước, đơn vị cm.")
     print("Ctrl+C bất cứ lúc nào = PHANH.")
-    input(">> BẬT công tắc động cơ rồi nhấn Enter để chạy...")
+    input(">> Nhấn Enter là robot CHẠY NGAY (dừng: Ctrl+C)...")
     raw, side, th = 0.0, 0.0, 0.0
     aborted = None
     try:
