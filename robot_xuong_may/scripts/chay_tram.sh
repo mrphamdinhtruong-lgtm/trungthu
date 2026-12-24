@@ -93,18 +93,58 @@ if [ -n "$LAI" ] || [ "$CO_CAM" != "co" ]; then
 fi
 
 echo
-echo "[5] ĐẶT ROBOT Ở VỊ TRÍ XUẤT PHÁT"
+echo "[5] KHOẢNG CÁCH GIỮA CÁC TRỤ (đo bằng thước – để robot dừng ĐÚNG trụ kể cả khi camera chưa nhận ra)"
+echo "   Đo dọc theo đường ron, đơn vị mét:"
+echo "     a) từ MẶT KÍNH CAMERA (robot ở vạch xuất phát) tới TÂM trụ 1"
+echo "     b) từ tâm trụ 1 tới tâm trụ 2       c) từ tâm trụ 2 tới tâm trụ 3"
+CU=$("$PY" - 2>/dev/null <<'PYEOF'
+import os
+from robot import config as cfg
+from robot.calib import calib_path, load
+print(load(calib_path(cfg, os.getcwd())).get("tram_cach", ""))
+PYEOF
+)
+case "$CU" in *[!0-9.,]*) CU="" ;; esac       # chỉ nhận dạng 1.5,1.4,1.4
+if [ -n "$CU" ]; then
+  read -r -p "   Gõ 3 số a b c (vd 1.5 1.4 1.4) – Enter = dùng lần trước ($CU): " TC || TC=""
+  TC="${TC:-$CU}"
+else
+  read -r -p "   Gõ 3 số a b c (vd 1.5 1.4 1.4) – Enter = bỏ qua (chỉ dừng khi camera nhận ra): " TC || TC=""
+fi
+TC="${TC//$'\e'?/}"
+TC="$(printf '%s' "$TC" | tr -s '[:space:]' ' ' | sed 's/^ //; s/ $//')"
+THEM=()
+if [ -n "$TC" ]; then
+  KT=$("$PY" -c "import sys, main; print(','.join(f'{v:g}' for v in main.parse_plan(sys.argv[1], 3)))" "$TC" 2>&1)
+  if [ -n "$KT" ] && [[ "$KT" =~ ^[0-9.]+,[0-9.]+,[0-9.]+$ ]]; then
+    THEM=(--tram-cach "$KT")
+    echo "   Dùng: camera→trụ 1, trụ 1→2, trụ 2→3 = $KT m"
+    if [ -z "$THU" ]; then
+      "$PY" - "$KT" >/dev/null 2>&1 <<'PYEOF'
+import os, sys
+from robot import config as cfg
+from robot.calib import calib_path, save
+save(calib_path(cfg, os.getcwd()), {"tram_cach": sys.argv[1]})
+PYEOF
+    fi
+  else
+    echo "   !! '$TC' không hợp lệ (${KT##*: }) – chạy KHÔNG có khoảng cách (chỉ dừng khi camera nhận ra)."
+  fi
+fi
+
+echo
+echo "[6] ĐẶT ROBOT Ở VỊ TRÍ XUẤT PHÁT"
 echo "   - 3 trụ thẳng hàng trên 1 đường ron gạch, trụ 1 ở gần nhất, mặt giấy số quay về phía robot."
 echo "   - TÂM robot trên đường ron bên TRÁI cách đường trụ 1 viên gạch (40 cm), cạnh xe song song đường ron."
 echo "   - Tải buộc chặt, KHÔNG đè lên pin, không che camera. Tay đặt sẵn ở công tắc động cơ."
 echo "   Robot đi thẳng, dừng khi trụ ngang giữa thân xe (cách bên phải 40 cm), chờ 15 s, đi tiếp."
 echo "   Dừng giữa chừng: Ctrl+C ở đây, hoặc phím K (dừng khẩn) / Esc trên bàn phím Pi."
 read -r -p ">> BẬT công tắc động cơ rồi nhấn Enter để CHẠY..." _ || true
-chay "$PY" main.py --fullscreen --auto-start --no-compass --speed 0.6 --lane --no-floor "$@"
+chay "$PY" main.py --fullscreen --auto-start --no-compass --speed 0.6 --lane --no-floor "${THEM[@]}" "$@"
 
 echo
 echo "================= XONG ================="
 echo "Đo giúp ở MỖI trạm rồi gửi người viết code:"
 echo "  1) Robot dừng TRƯỚC hay QUÁ trụ bao nhiêu cm (từ tâm trụ tới vạch giữa thân xe)"
 echo "  2) Khoảng cách NGANG từ tâm trụ tới tâm robot (đúng: 40 cm)"
-echo "Lệch đều 1 phía mọi trạm -> chạy lại:  bash scripts/chay_tram.sh hieu-chinh"
+echo "Lệch đều 1 phía mọi trạm -> đo lại khoảng cách ở bước [5] hoặc:  bash scripts/chay_tram.sh hieu-chinh"

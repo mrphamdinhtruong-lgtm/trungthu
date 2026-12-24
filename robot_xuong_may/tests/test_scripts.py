@@ -191,7 +191,7 @@ def test_tu_chay_status_without_unit():
 
 def test_menu_13_runs_station_script(tmp_path):
     proj, env = _fake_project(tmp_path, "0x0")
-    out = _menu(proj, env, "13\n\nk\nk\n\n\n0\n")            # không màn hình: chạy tiếp; bỏ qua 2 bước đo
+    out = _menu(proj, env, "13\n\nk\nk\n\n\n\n0\n")        # không màn hình: chạy tiếp; bỏ qua 2 bước đo
     assert "CHẠY ĐẾN 3 TRẠM" in out
     assert "PYTHON main.py --fullscreen --auto-start" in out
 
@@ -210,7 +210,7 @@ def _chay_tram(tmp_path, keys, calib=None, args=()):
 
 
 def test_chay_tram_calibrates_first_then_runs_with_screen_options(tmp_path):
-    out = _chay_tram(tmp_path, "c\nc\nc\n\n", args=("--lane-offset", "0.5"))
+    out = _chay_tram(tmp_path, "c\nc\nc\n\n\n", args=("--lane-offset", "0.5"))
     assert "KHÔNG thấy màn hình" in out
     assert "tools/motor_test.py di --dai 1.0" in out              # chưa hiệu chỉnh -> đo quãng đường
     assert "training/test_model.py --hieu-chinh 1.0" in out       # và khoảng cách camera
@@ -219,6 +219,17 @@ def test_chay_tram_calibrates_first_then_runs_with_screen_options(tmp_path):
 
 
 def test_chay_tram_skips_calibration_when_done(tmp_path):
-    out = _chay_tram(tmp_path, "\n\n", calib='{"odom_scale": 0.95, "marker_h_m": {"tram_1": 0.04}}')
+    out = _chay_tram(tmp_path, "\n\n\n", calib='{"odom_scale": 0.95, "marker_h_m": {"tram_1": 0.04}}')
     assert "motor_test.py di" not in out and "--hieu-chinh" not in out
     assert "main.py --fullscreen" in out
+
+
+def test_chay_tram_passes_measured_distances(tmp_path):
+    calib = '{"odom_scale": 0.95, "marker_h_m": {"tram_1": 0.04}}'
+    out = _chay_tram(tmp_path, "\n1,5 1,4 140\n\n", calib=calib)
+    assert "--lane --no-floor --tram-cach 1.5,1.4,1.4" in out
+    out = _chay_tram(tmp_path, "\nabc\n\n", calib=calib)                   # gõ sai -> chạy không khoảng cách
+    assert "không hợp lệ" in out and "--tram-cach" not in out.split("main.py")[-1]
+    out = _chay_tram(tmp_path, "\n\n\n", calib='{"odom_scale": 0.95, "marker_h_m": {"tram_1": 0.04}, '
+                                                    '"tram_cach": "1.6,1.3,1.3"}')   # Enter = dùng lần trước
+    assert "--tram-cach 1.6,1.3,1.3" in out

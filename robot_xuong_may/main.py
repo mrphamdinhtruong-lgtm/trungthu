@@ -90,13 +90,39 @@ def parse_args():
     ap.add_argument("--lane-stop", type=float, default=None, metavar="MÉT",
                     help="điểm dừng: trụ ở SAU mặt kính camera bao nhiêu mét khi dừng = khoảng cách từ camera "
                          "lùi về điểm trên thân xe muốn thẳng hàng với trụ (mặc định 0.12, tức -LANE_STOP_X_M)")
+    ap.add_argument("--tram-cach", default=None, metavar="M1,M2,M3",
+                    help="khoảng cách ĐO BẰNG THƯỚC (m): camera lúc xuất phát -> tâm trụ 1, trụ 1 -> trụ 2, "
+                         "trụ 2 -> trụ 3, vd 1.5,1.4,1.4 – robot dừng đúng trụ kể cả khi camera không nhận ra")
     ap.add_argument("-v", "--verbose", action="store_true")
     return ap.parse_args()
 
 
-def apply_lane(c, side=None, offset=None, stop=None) -> str:
+def parse_plan(text: str, n: int) -> tuple:
+    """'1.5,1.4,1.4' | '1,5 1,4 1,4' | '150 140 140' (cm) -> (1.5, 1.4, 1.4). Phải đúng n số."""
+    import re
+    t = text.strip()
+    if re.search(r"[;\s/]", t):
+        parts = [x.replace(",", ".") for x in re.split(r"[;\s/]+", t) if x]
+    else:
+        parts = [x for x in t.split(",") if x]
+    try:
+        vals = [float(x) for x in parts]
+    except ValueError:
+        raise SystemExit(f"--tram-cach '{text}': phải là {n} số, vd 1.5,1.4,1.4") from None
+    vals = [v / 100.0 if v > 20 else v for v in vals]          # gõ theo cm
+    if len(vals) != n:
+        raise SystemExit(f"--tram-cach '{text}': cần đúng {n} khoảng cách (lộ trình có {n} trạm), nhận {len(vals)}")
+    for v in vals:
+        if not 0.3 <= v <= 8.0:
+            raise SystemExit(f"--tram-cach: {v:.2f} m ngoài khoảng 0,3 – 8 m")
+    return tuple(round(v, 3) for v in vals)
+
+
+def apply_lane(c, side=None, offset=None, stop=None, plan=None) -> str:
     """Bật chế độ làn thẳng; trả về dòng mô tả để in ra."""
     c.LANE_MODE = True
+    if plan:
+        c.LANE_PLAN_M = parse_plan(plan, len(c.ROUTE)) if isinstance(plan, str) else tuple(plan)
     if stop is not None:
         if not 0.0 <= stop <= 0.40:
             raise SystemExit(f"--lane-stop {stop}: chỉ nhận 0 – 0.40 m (khoảng cách từ camera lùi về giữa thân xe)")
@@ -109,8 +135,16 @@ def apply_lane(c, side=None, offset=None, stop=None) -> str:
         c.LANE_OFFSET_M = float(offset)
     ben = "PHẢI" if c.LANE_SIDE > 0 else "TRÁI"
     order = " -> ".join(str(x) for x in c.ROUTE)
-    return (f"CHẾ ĐỘ LÀN THẲNG: trụ ở bên {ben}, cách đường giữa robot {c.LANE_OFFSET_M:.2f} m; "
-            f"dừng khi trụ ở sau camera {-c.LANE_STOP_X_M * 100:.0f} cm; đi thẳng qua trạm {order} rồi HOÀN THÀNH")
+    msg = (f"CHẾ ĐỘ LÀN THẲNG: trụ ở bên {ben}, cách đường giữa robot {c.LANE_OFFSET_M:.2f} m; "
+           f"dừng khi trụ ở sau camera {-c.LANE_STOP_X_M * 100:.0f} cm; đi thẳng qua trạm {order} rồi HOÀN THÀNH")
+    plan_m = tuple(getattr(c, "LANE_PLAN_M", ()) or ())
+    if plan_m:
+        legs = ", ".join(f"{'camera' if i == 0 else f'trụ {c.ROUTE[i - 1]}'}→trụ {c.ROUTE[i]} {v:.2f} m"
+                         for i, v in enumerate(plan_m[:len(c.ROUTE)]))
+        msg += f"\n  Khoảng cách đã đo: {legs} – dừng theo encoder, camera tinh chỉnh ±{c.LANE_VISION_CORR_M * 100:.0f} cm"
+    else:
+        msg += "\n  Chưa nhập khoảng cách (--tram-cach): robot chỉ dừng khi CAMERA nhận ra trụ"
+    return msg
 
 
 AUTO_START_WINDOW_S = 60.0     # --auto-start: lỗi khởi động hết trong 60 s đầu thì vẫn tự chạy
@@ -580,8 +614,8 @@ def main() -> int:
         note = apply_file(cfg, PROJECT_DIR)
         print(note or "Chưa hiệu chỉnh (không có hieu_chinh.json): khoảng cách trụ / quãng đường dùng số mặc định – "
               "nên đo: motor_test.py di --dai 1.0 và test_model.py --hieu-chinh 1.0", flush=True)
-    if args.lane:
-        print(apply_lane(cfg, args.lane_side, args.lane_offset, args.lane_stop), flush=True)
+    if args.lane or args.tram_cach:
+        print(apply_lane(cfg, args.lane_side, args.lane_offset, args.lane_stop, args.tram_cach), flush=True)
     app = RobotApp(args)
 
     def on_signal(signum, frame):

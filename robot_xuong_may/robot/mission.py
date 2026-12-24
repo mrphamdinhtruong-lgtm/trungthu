@@ -21,6 +21,7 @@ Lớp này KHÔNG truy cập phần cứng: nhận danh sách Detection + thời
 """
 from __future__ import annotations
 
+import logging
 import math
 from dataclasses import dataclass, field
 from enum import Enum
@@ -29,6 +30,8 @@ from typing import Dict, List, Optional, Sequence, Tuple
 from .common import Detection, clamp, focal_norm, wrap180
 from .geometry import CameraGeometry
 from .navigator import LocalPlanner, ObstacleMemory
+
+log = logging.getLogger("mission")
 
 
 class St(str, Enum):
@@ -150,6 +153,11 @@ class Mission:
         self._lane_remaining: Optional[float] = None
         self._lane_hdg0: Optional[float] = None  # hướng cần giữ thẳng (độ)
         self._lane_hdg_src = ""
+        self._lane_hits: List[Tuple[Optional[Detection], float]] = []   # (khung trụ, _s) các khung gần nhất
+        self._lane_plan_P: Optional[float] = None   # vị trí trụ đích theo số đo bằng thước (theo _s)
+        self._lane_prev_P: Optional[float] = None   # vị trí trụ vừa dừng (gốc cho chặng sau)
+        self._lane_P: Optional[float] = None        # vị trí trụ đang dùng để dừng
+        self._lane_nvis = 0                         # số lần camera đo được trụ đích trong chặng
 
     @property
     def lane(self) -> bool:
@@ -175,6 +183,8 @@ class Mission:
         """START: chạy tự động (từ IDLE / LOST / DONE / MANUAL)."""
         if self.state in (St.IDLE, St.LOST, St.DONE, St.MANUAL):
             self._lane_hdg0 = None
+            if self.state != St.LOST:
+                self._lane_prev_P = None            # chạy mới: trụ 1 tính từ vị trí xuất phát
             if self.state == St.DONE:
                 self.route_idx = 0
             self._beep = "start"
@@ -203,6 +213,20 @@ class Mission:
         self._lane_y = None
         self._lane_last_x = None
         self._lane_remaining = None
+        self._lane_hits = []
+        self._lane_nvis = 0
+        self._lane_P = None
+        plan = tuple(getattr(self.cfg, "LANE_PLAN_M", ()) or ())
+        k = self.route_idx
+        self._lane_plan_P = None
+        if k < len(plan) and plan[k] > 0:
+            if self._lane_prev_P is not None:
+                base = self._lane_prev_P             # đang đứng cạnh trụ trước
+            elif k == 0:
+                base = self._s                       # xuất phát: số đo tính từ camera
+            else:
+                base = self._s + self.cfg.LANE_STOP_X_M
+            self._lane_plan_P = base + float(plan[k])
 
     def consume_route_reset(self) -> bool:
         """Chương trình chính hỏi: có cần nạp/định vị lại lộ trình chặng hiện tại không."""
@@ -708,18 +732,45 @@ class Mission:
         lim = self.cfg.LANE_W_MAX
         return clamp(self.cfg.HEADING_KP * math.radians(err), -lim, lim)
 
-    def _lane_measure(self, det: Detection) -> Tuple[float, bool]:
+    def _lane_target(self, dets: Sequence[Detection]) -> Optional[Detection]:
+        """Trụ kế tiếp ở chế độ làn: khung trụ GẦN nhất (to nhất). LANE_ANY_CLASS: số nào cũng nhận (thứ tự
+        trạm đã biết). Có số đo bằng thước: bỏ khung nằm xa vị trí trụ đích (trụ sau / vật khác)."""
+        c = self.cfg
+        tcls = self.station_cfg()["class"]
+        classes = {st["class"] for st in c.STATIONS.values()}
+        any_cls = getattr(c, "LANE_ANY_CLASS", True)
+        thr_lane = getattr(c, "LANE_CONF", 0.20)
+        best = None
+        for d in dets:
+            if d.cls == tcls:
+                thr = min(thr_lane, getattr(c, "STATION_CONF_BY_CLASS", {}).get(tcls, c.STATION_CONF))
+            elif any_cls and d.cls in classes:
+                thr = thr_lane
+            else:
+                continue
+            if d.conf < thr:
+                continue
+            if self._lane_plan_P is not None:
+                if abs(self._s + self.distance_from_det(d) - self._lane_plan_P) > c.LANE_PLAN_TOL_M:
+                    continue
+            if best is None or d.h > best.h:
+                best = d
+        return best
+
+    def _lane_measure(self, det: Detection, s: Optional[float] = None) -> Tuple[float, bool]:
         """Đo trụ: X = khoảng cách tiến từ camera, Y = lệch ngang (dương = trái).
         Vị trí trụ dọc đường đi = _s + X, lấy trung bình có trọng số (đo gần chính xác hơn,
         khung bị cắt ở mép ảnh thì ít tin). Trả về (X, lệch ngang có dùng được không)."""
+        s = self._s if s is None else s
         X = self.distance_from_det(det)
         edge = det.x1 <= 0.01 or det.x2 >= 0.99 or det.y1 <= 0.01 or det.y2 >= 0.99
-        if self._lane_sw > 0 and abs(self._s + X - self._lane_swp / self._lane_sw) > 0.6:
+        if self._lane_sw > 0 and abs(s + X - self._lane_swp / self._lane_sw) > 0.6:
             return X, False                     # lệch quá xa vị trí trụ đã ước lượng -> khung nhầm, bỏ
         w = (0.15 if edge else 1.0) / max(X, 0.3) ** 2
         self._lane_sw += w
-        self._lane_swp += w * (self._s + X)
+        self._lane_swp += w * (s + X)
         self._lane_last_x = X
+        self._lane_nvis += 1
         if edge or X < 0.25:
             return X, False
         Y = X * (0.5 - det.cx) / self.geom.fx
@@ -729,15 +780,26 @@ class Mission:
 
     def _do_lane_search(self, out, dets, yaw, dt, blocking):
         c = self.cfg
-        det = self._target_det(dets)
+        det = self._lane_target(dets)
         name = self.station_name()
         out.title = f"ĐANG DI CHUYỂN ĐẾN {name}"
         out.level = "move"
         out.target_det = det
         out.drive = True
         self._search_time += dt
-        self._confirm = self._confirm + 1 if det is not None else 0
-        if self._confirm >= c.CONFIRM_FRAMES:
+        if self._lane_plan_P is not None:       # đã có số đo bằng thước -> đi thẳng tới trụ, camera tinh chỉnh
+            self._enter(St.APPROACH)
+            self._do_approach(out, dets, yaw, 0.0, blocking)
+            return
+        win = max(int(getattr(c, "LANE_CONFIRM_WINDOW", c.CONFIRM_FRAMES)), c.CONFIRM_FRAMES)
+        self._lane_hits = (self._lane_hits + [(det, self._s)])[-win:]
+        seen = [(d, s) for d, s in self._lane_hits if d is not None]
+        self._confirm = len(seen)
+        if len(seen) >= c.CONFIRM_FRAMES:       # thấy đủ số lần trong cửa sổ (chập chờn vẫn nhận)
+            pos = sorted(s + self.distance_from_det(d) for d, s in seen)
+            med = pos[len(pos) // 2]
+            for d, s in sorted(seen, key=lambda e: abs(e[1] + self.distance_from_det(e[0]) - med)):
+                self._lane_measure(d, s)        # khung gần trung vị trước -> khung lạc bị loại
             self._enter(St.APPROACH)
             self._do_approach(out, dets, yaw, 0.0, blocking)
             return
@@ -758,7 +820,7 @@ class Mission:
 
     def _do_lane_approach(self, out, dets, yaw, dt, blocking):
         c = self.cfg
-        det = self._target_det(dets)
+        det = self._lane_target(dets)
         out.title = f"ĐANG DI CHUYỂN ĐẾN {self.station_name()}"
         out.level = "move"
         out.target_det = det
@@ -767,14 +829,26 @@ class Mission:
         if det is not None:
             self._last_seen = self._now
             _, fresh = self._lane_measure(det)
-        if self._lane_sw <= 0:                  # chưa đo được trụ lần nào -> tìm lại
+        plan = self._lane_plan_P
+        if plan is None and self._lane_sw <= 0:  # chưa đo được trụ lần nào -> tìm lại
             self._enter(St.SEARCH)
             return
-        remaining = self._lane_swp / self._lane_sw - c.LANE_STOP_X_M - self._s
+        if plan is None:
+            P = self._lane_swp / self._lane_sw
+        elif self._lane_nvis >= 2 and self._lane_sw > 0:   # camera đã thấy trụ -> sửa số đo trong giới hạn
+            corr = c.LANE_VISION_CORR_M
+            P = plan + clamp(self._lane_swp / self._lane_sw - plan, -corr, corr)
+        else:
+            P = plan
+        self._lane_P = P
+        remaining = P - c.LANE_STOP_X_M - self._s
         self._lane_remaining = remaining
         out.distance = max(0.0, remaining)
         if remaining <= 0.02:
             self._lane_remaining = None
+            self._lane_prev_P = P
+            log.info("Đến %s: camera đo được trụ %d lần%s", self.station_name(), self._lane_nvis,
+                     "" if plan is None else f" (số đo thước {plan - self._lane_s0:.2f} m, dùng {P - self._lane_s0:.2f} m)")
             self._enter(St.WAIT)
             self._do_wait(out, dets, yaw, 0.0, blocking)
             return
@@ -791,7 +865,9 @@ class Mission:
         out.vx, out.vy, out.wz = v, vy, self._lane_wz(yaw)
         if det is not None:
             side = f", trụ cách ngang {abs(self._lane_y):.2f} m" if self._lane_y is not None else ""
-            out.subtitle = f"Đi thẳng tới cạnh trạm – còn {remaining:.2f} m{side}"
+            out.subtitle = f"Camera thấy trụ {det.conf * 100:.0f}% – còn {remaining:.2f} m{side}"
+        elif plan is not None and self._lane_nvis == 0:
+            out.subtitle = f"Đi theo quãng đường đã đo – còn {remaining:.2f} m (camera chưa thấy trụ)"
         else:
             out.subtitle = f"Trụ đã khuất khỏi camera – đi nốt {remaining:.2f} m theo encoder"
 

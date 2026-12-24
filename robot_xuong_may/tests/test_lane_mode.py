@@ -19,21 +19,33 @@ def lane_cfg(**kw):
 
 
 def run_lane(cfg, seconds=150.0, y0=0.0, spacing=1.2, station_range=1.8, pose=True, compass=True,
-             dt=0.1, floor=True, seed=4, odom_gain=1.0):
-    """odom_gain: encoder báo quãng đường = thật × odom_gain (bánh trượt/lún khi chở tải -> > 1)."""
+             dt=0.1, floor=True, seed=4, odom_gain=1.0, relabel=None, flicker=None, conf=None, first=None):
+    """odom_gain: encoder báo quãng đường = thật × odom_gain (bánh trượt/lún khi chở tải -> > 1).
+    relabel: mô hình đọc nhầm mọi số thành lớp này; flicker: tỉ lệ khung không nhận ra; conf: độ tin cậy cố định;
+    first: vị trí trụ đầu (mặc định = spacing)."""
+    from robot.common import Detection
     kin = MecanumKinematics.from_config(cfg)
     link = SimLink(cfg)
     y = -cfg.LANE_SIDE * cfg.LANE_OFFSET_M
-    stations = {sid: (spacing * (i + 1), y) for i, sid in enumerate(cfg.ROUTE)}
+    x1 = spacing if first is None else first
+    stations = {sid: (x1 + spacing * i, y) for i, sid in enumerate(cfg.ROUTE)}
     world = SimWorld(cfg, kin, stations=stations, seed=seed, station_range=station_range)
     world.y = y0
+    if flicker is not None:
+        world.flicker = flicker
+
+    def seen():
+        ds = world.detections()
+        if relabel is not None or conf is not None:
+            ds = [Detection(relabel or d.cls, d.conf if conf is None else conf, d.x1, d.y1, d.x2, d.y2) for d in ds]
+        return ds
     m = Mission(cfg)
     t = 0.0
     m.update(t, [])
     m.start()
     arrivals, max_th, states = [], 0.0, []
     while t < seconds and m.state != St.DONE:
-        out = m.update(t, world.detections(), world.yaw_deg if compass else None, {},
+        out = m.update(t, seen(), world.yaw_deg if compass else None, {},
                        free=world.free_space() if floor else None,
                        pose=(world.x * odom_gain, world.y * odom_gain, world.th) if pose else None)
         if out.beep == "arrive":
@@ -191,3 +203,63 @@ def test_lane_stops_while_camera_blocked_then_resumes():
         t += 0.25
         out = m.update(t, [], None, {}, pose=(x, 0.0, 0.0))
     assert m.state == St.SEARCH and out.vx > 0
+
+
+def test_lane_stops_even_when_model_reads_wrong_digit():
+    """Camera robot đọc nhầm mọi số thành 3, tin cậy chỉ 0,25 -> vẫn dừng đúng từng trụ theo thứ tự."""
+    cfg = lane_cfg()
+    arrivals, m, *_, stations = run_lane(cfg, relabel="tram_3", conf=0.25)
+    check_arrivals(arrivals, stations, cfg)
+
+
+def test_lane_confirms_with_flickering_detection():
+    """Nhận diện chập chờn (mất 1/2 số khung) -> vẫn xác nhận được trụ, không chạy quá."""
+    cfg = lane_cfg()
+    arrivals, m, *_, stations = run_lane(cfg, flicker=0.5, seed=7)
+    check_arrivals(arrivals, stations, cfg, tol_x=0.12)
+
+
+def test_lane_plan_stops_at_each_station_with_blind_camera():
+    """Có khoảng cách đo bằng thước, camera KHÔNG nhận ra trụ nào -> vẫn dừng đúng 3 trụ (encoder)."""
+    cfg = lane_cfg(LANE_PLAN_M=(1.5, 1.2, 1.2))
+    arrivals, m, *_, stations = run_lane(cfg, station_range=0.0, first=1.5)
+    check_arrivals(arrivals, stations, cfg)
+    assert m.state == St.DONE
+
+
+def test_lane_plan_corrected_by_camera_within_limit():
+    """Đặt robot sai vạch xuất phát 25 cm (số đo thước 1,25 m, thật 1,5 m): camera sửa bớt sai số."""
+    cfg = lane_cfg(LANE_PLAN_M=(1.25, 1.2, 1.2))
+    arrivals, m, *_, stations = run_lane(cfg, first=1.5)
+    assert [a[0] for a in arrivals] == [1, 2, 3]
+    err1 = arrivals[0][1] - (stations[1][0] - cfg.LANE_STOP_X_M)
+    assert -0.25 + cfg.LANE_VISION_CORR_M - 0.04 < err1 < 0.0      # sửa được ~15 cm trong 25 cm
+    for sid, x, _ in arrivals[1:]:                                   # trụ sau: camera kéo về đúng
+        assert abs(x - (stations[sid][0] - cfg.LANE_STOP_X_M)) < 0.12
+
+
+def test_lane_plan_ignores_next_pillar_and_false_boxes():
+    """Đang tới trụ 1 (đo 1,5 m): khung của trụ 2 (xa 2,7 m) hay vật lạ không được kéo điểm dừng."""
+    from robot.common import Detection
+    cfg = lane_cfg(LANE_PLAN_M=(1.5, 1.2, 1.2))
+    m = Mission(cfg)
+    m.update(0.0, [])
+    m.start()
+    f = m.f_norm * cfg.STATIONS[2]["marker_h_m"]
+    far = Detection("tram_2", 0.9, 0.60, 0.5 - f / 2.7 / 2, 0.62, 0.5 + f / 2.7 / 2)    # trụ 2 ở 2,7 m
+    assert m._lane_target([far]) is None
+    near = Detection("tram_3", 0.3, 0.70, 0.5 - f / 1.5 / 2, 0.75, 0.5 + f / 1.5 / 2)   # trụ 1 đọc nhầm số 3
+    assert m._lane_target([far, near]) is near
+
+
+def test_parse_plan_accepts_common_typing():
+    import main
+    assert main.parse_plan("1.5,1.4,1.4", 3) == (1.5, 1.4, 1.4)
+    assert main.parse_plan("1,5 1,4 1,4", 3) == (1.5, 1.4, 1.4)
+    assert main.parse_plan("150;140;135", 3) == (1.5, 1.4, 1.35)
+    for bad in ("1.5,1.4", "a,b,c", "0.1,1,1"):
+        with pytest.raises(SystemExit):
+            main.parse_plan(bad, 3)
+    c = make_cfg(ROUTE=(1, 2, 3))
+    msg = main.apply_lane(c, None, None, None, "1.5,1.4,1.4")
+    assert c.LANE_PLAN_M == (1.5, 1.4, 1.4) and "camera→trụ 1 1.50 m" in msg

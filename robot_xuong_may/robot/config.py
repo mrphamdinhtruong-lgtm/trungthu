@@ -220,6 +220,16 @@ LANE_VY_MAX = 0.08                  # Tốc độ đi ngang tối đa khi căn k
 LANE_K_Y = 0.6                      # Độ lợi căn ngang (m/s trên 1 m sai lệch)
 LANE_SLOW_M = 0.60                  # Còn quãng này tới điểm dừng thì giảm dần tốc độ về V_APPROACH_MIN
 LANE_W_MAX = 0.30                   # Giới hạn tốc độ quay khi giữ hướng thẳng (rad/s)
+LANE_ANY_CLASS = True               # Trụ mang số BẤT KỲ (tram_1/2/3) đều tính là "trụ kế tiếp": thứ tự trạm đã biết
+                                    # (trụ gần nhất phía trước), nên mô hình đọc nhầm số 1↔2↔3 robot vẫn dừng đúng trụ
+LANE_CONF = 0.20                    # Ngưỡng tin cậy nhận trụ ở chế độ làn (thấp hơn STATION_CONF: camera robot ban đêm
+                                    # cho 0,2–0,4; khung lạc bị loại nhờ kiểm tra vị trí bên dưới)
+LANE_CONFIRM_WINDOW = 5             # Thấy trụ CONFIRM_FRAMES lần trong 5 khung gần nhất (không cần liên tiếp)
+LANE_PLAN_M = ()                    # Khoảng cách ĐO BẰNG THƯỚC (m): (camera lúc xuất phát -> tâm trụ 1, trụ 1 -> trụ 2,
+                                    # trụ 2 -> trụ 3). Có số đo: robot dừng đúng trụ kể cả khi camera không nhận ra
+                                    # (encoder), camera nhận ra thì tinh chỉnh. Đặt bằng: main.py --tram-cach 1.5,1.4,1.4
+LANE_PLAN_TOL_M = 0.45              # Camera thấy "trụ" lệch vị trí đã đo quá mức này -> trụ khác / khung nhầm, bỏ
+LANE_VISION_CORR_M = 0.15           # Camera được sửa điểm dừng so với số đo bằng thước tối đa bấy nhiêu (m)
 
 DEPART_REVERSE_S = 0.0              # Lùi khỏi trạm trước khi tìm trạm kế (0 = không lùi, camera không thấy phía sau)
 DEPART_REVERSE_V = 0.10             # Tốc độ lùi (m/s)
