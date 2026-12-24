@@ -19,10 +19,14 @@ def lane_cfg(**kw):
 
 
 def run_lane(cfg, seconds=150.0, y0=0.0, spacing=1.2, station_range=1.8, pose=True, compass=True,
-             dt=0.1, floor=True, seed=4, odom_gain=1.0, relabel=None, flicker=None, conf=None, first=None):
+             dt=0.1, floor=True, seed=4, odom_gain=1.0, relabel=None, flicker=None, conf=None, first=None,
+             mission_cfg=None, h_noise=0.0):
     """odom_gain: encoder báo quãng đường = thật × odom_gain (bánh trượt/lún khi chở tải -> > 1).
     relabel: mô hình đọc nhầm mọi số thành lớp này; flicker: tỉ lệ khung không nhận ra; conf: độ tin cậy cố định;
-    first: vị trí trụ đầu (mặc định = spacing)."""
+    first: vị trí trụ đầu (mặc định = spacing). mission_cfg: cấu hình robot dùng (vd cỡ biển hiệu chỉnh SAI) khác
+    thế giới thật; h_noise: khung nhận diện rung ngẫu nhiên ±h_noise (tỉ lệ)."""
+    import random
+    rnd = random.Random(seed)
     from robot.common import Detection
     kin = MecanumKinematics.from_config(cfg)
     link = SimLink(cfg)
@@ -38,8 +42,15 @@ def run_lane(cfg, seconds=150.0, y0=0.0, spacing=1.2, station_range=1.8, pose=Tr
         ds = world.detections()
         if relabel is not None or conf is not None:
             ds = [Detection(relabel or d.cls, d.conf if conf is None else conf, d.x1, d.y1, d.x2, d.y2) for d in ds]
+        if h_noise:
+            out = []
+            for d in ds:
+                k = 1.0 + rnd.uniform(-h_noise, h_noise)
+                cy, hh = (d.y1 + d.y2) / 2, (d.y2 - d.y1) * k / 2
+                out.append(Detection(d.cls, d.conf, d.x1, max(0.0, cy - hh), d.x2, min(1.0, cy + hh)))
+            ds = out
         return ds
-    m = Mission(cfg)
+    m = Mission(mission_cfg or cfg)
     t = 0.0
     m.update(t, [])
     m.start()
@@ -84,7 +95,7 @@ def test_lane_stops_beside_each_pillar_without_turning():
 
 def test_lane_corrects_lateral_offset():
     cfg = lane_cfg()
-    arrivals, m, world, max_th, states, stations = run_lane(cfg, y0=0.15)   # đặt robot lệch 15 cm
+    arrivals, m, world, max_th, states, stations = run_lane(cfg, y0=0.15, first=1.8)   # đặt robot lệch 15 cm
     check_arrivals(arrivals, stations, cfg)
 
 
@@ -297,3 +308,17 @@ def test_display_draws_lane_map():
     assert robot_yellow > 50                                   # có vẽ robot (vàng) trên bản đồ
     out.lane_map = {"bad": 1}                                  # dữ liệu hỏng -> không làm dừng giao diện
     d.compose(np.zeros((360, 640, 3), np.uint8), [], out, {})
+
+
+
+@pytest.mark.parametrize("scale", [4.0, 0.25, 1.8])
+def test_lane_stops_right_even_with_wrong_marker_calibration(scale):
+    """LỖI GẶP THẬT: hieu_chinh.json ghi cỡ biển sai (4,5 -> 18,1 cm) -> robot tưởng trụ xa, chạy vượt trụ.
+    Đo khoảng cách bằng chuyển động (khung to dần theo quãng encoder) không phụ thuộc cỡ biển -> dừng đúng."""
+    world_cfg = lane_cfg()
+    robot_cfg = lane_cfg()
+    for st in robot_cfg.STATIONS.values():
+        st["marker_h_m"] *= scale
+    arrivals, m, *_, stations = run_lane(world_cfg, first=1.8, spacing=1.4, mission_cfg=robot_cfg, h_noise=0.05,
+                                         station_range=2.6)
+    check_arrivals(arrivals, stations, world_cfg, tol_x=0.15, tol_y=0.12)

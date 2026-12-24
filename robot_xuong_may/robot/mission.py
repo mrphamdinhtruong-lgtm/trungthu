@@ -162,6 +162,10 @@ class Mission:
         self._lane_origin = 0.0                     # _s lúc nhấn START (vạch xuất phát)
         self._lane_pose0 = None                     # pose lúc nhấn START (để tính lệch ngang)
         self._lane_done: Dict[int, float] = {}      # vị trí các trụ đã dừng (theo _s), khóa = thứ tự trong lộ trình
+        self._lane_obs: List[Tuple[float, float, float]] = []   # (_s, chiều cao khung, tâm ngang) của trụ đích
+        self._lane_fit: Optional[Tuple[float, float, int]] = None   # (vị trí trụ, hệ số K, số mẫu) đo bằng chuyển động
+        self._lane_accepted = False
+        self._lane_K: Optional[float] = None        # thang đo khoảng cách đã học từ chặng trước (X = K / chiều cao khung)
 
     @property
     def lane(self) -> bool:
@@ -223,6 +227,8 @@ class Mission:
         self._lane_hits = []
         self._lane_nvis = 0
         self._lane_P = None
+        self._lane_obs = []
+        self._lane_fit = None
         plan = tuple(getattr(self.cfg, "LANE_PLAN_M", ()) or ())
         k = self.route_idx
         self._lane_plan_P = None
@@ -445,6 +451,8 @@ class Mission:
         return c.CAMERA_HEIGHT_M / math.tan(ang)
 
     def distance_from_det(self, det: Detection, sid: Optional[int] = None) -> float:
+        if self.lane and self._lane_K is not None:      # đã đo được thang bằng chuyển động ở trụ trước
+            return self._lane_K / max(det.h, 1e-3)
         marker_h = float(self.station_cfg(sid).get("marker_h_m", 0.2))
         return self.f_norm * marker_h / max(det.h, 1e-3)
 
@@ -805,8 +813,21 @@ class Mission:
         s = self._s if s is None else s
         X = self.distance_from_det(det)
         edge = det.x1 <= 0.01 or det.x2 >= 0.99 or det.y1 <= 0.01 or det.y2 >= 0.99
-        if self._lane_sw > 0 and abs(s + X - self._lane_swp / self._lane_sw) > 0.6:
+        self._lane_accepted = False
+        if self._lane_fit is not None:                  # đã đo bằng chuyển động -> dùng thang đo đó
+            X = self._lane_fit[1] / det.h
+            if abs(s + X - self._lane_fit[0]) > 0.5:
+                return X, False                 # khung không khớp vị trí trụ đã đo (trụ sau / vật lạ) -> bỏ
+        elif self._lane_obs:
+            ps, ph, _ = self._lane_obs[-1]      # chưa có thang đo: khung phải to dần đều (không nhảy sang trụ sau)
+            if not 0.85 <= det.h / ph <= 1.6 + 2.0 * max(0.0, s - ps):   # tiến tới: khung chỉ to ra
+                return X, False
+        elif self._lane_sw > 0 and abs(s + X - self._lane_swp / self._lane_sw) > 0.6:
             return X, False                     # lệch quá xa vị trí trụ đã ước lượng -> khung nhầm, bỏ
+        self._lane_accepted = True
+        if det.y1 > 0.01 and det.y2 < 0.99 and det.h > 1e-3:
+            self._lane_obs.append((s, det.h, det.cx))   # mẫu cho phép đo khoảng cách bằng chuyển động
+            self._lane_obs = self._lane_obs[-60:]
         w = (0.15 if edge else 1.0) / max(X, 0.3) ** 2
         self._lane_sw += w
         self._lane_swp += w * (s + X)
@@ -818,6 +839,43 @@ class Mission:
         a = clamp(self.cfg.TRACK_SMOOTH, 0.0, 0.95)
         self._lane_y = Y if self._lane_y is None else a * self._lane_y + (1 - a) * Y
         return X, True
+
+    def _lane_motion_fit(self) -> Optional[Tuple[float, float, int]]:
+        """ĐO KHOẢNG CÁCH BẰNG CHUYỂN ĐỘNG (không cần biết cỡ biển số / hiệu chỉnh camera): robot đi thẳng
+        quãng s (encoder), khung trụ cao h tỉ lệ nghịch khoảng cách: 1/h = (P - s)/K -> 1/h tuyến tính theo s,
+        cắt 0 tại đúng vị trí trụ P. Hồi quy có trọng số (khung to = chính xác hơn), bỏ điểm lạc.
+        Trả về (P, K, số mẫu) hoặc None khi chưa đủ mẫu / quãng đi chưa đủ dài."""
+        pts = [(s, 1.0 / h, h * h) for s, h, _ in self._lane_obs]
+        if len(pts) < 5 or max(p[0] for p in pts) - min(p[0] for p in pts) < 0.25:
+            return None
+        for _ in range(3):
+            W = sum(p[2] for p in pts)
+            ms = sum(p[2] * p[0] for p in pts) / W
+            mu = sum(p[2] * p[1] for p in pts) / W
+            sss = sum(p[2] * (p[0] - ms) ** 2 for p in pts)
+            ssu = sum(p[2] * (p[0] - ms) * (p[1] - mu) for p in pts)
+            if sss <= 1e-9:
+                return None
+            c = ssu / sss
+            a = mu - c * ms
+            if c >= -1e-6:
+                return None                      # khung không to dần khi tiến tới -> chưa tin được
+            res = [(p[1] - (a + c * p[0])) * math.sqrt(p[2]) for p in pts]
+            sig = math.sqrt(sum(r * r for r in res) / len(res))
+            keep = [p for p, r in zip(pts, res) if abs(r) <= 2.5 * sig + 1e-9]
+            if len(keep) == len(pts):
+                break
+            if len(keep) < 5:
+                return None
+            pts = keep
+        K = -1.0 / c
+        P = a * K
+        if not (self._s - 0.6 < P < self._s + 6.0):
+            return None
+        mk = K / self.f_norm                      # cỡ biển suy ra (m) – chỉ để kiểm tra, ghi log
+        if not 0.01 <= mk <= 0.8:
+            return None
+        return P, K, len(pts)
 
     def _do_lane_search(self, out, dets, yaw, dt, blocking):
         c = self.cfg
@@ -868,28 +926,51 @@ class Mission:
         out.drive = True
         fresh = False
         if det is not None:
-            self._last_seen = self._now
             _, fresh = self._lane_measure(det)
+            if not self._lane_accepted:
+                det = None                           # khung bị loại (trụ sau / vật lạ): coi như không thấy
+                out.target_det = None
+        if det is not None:
+            self._last_seen = self._now
+            fit = self._lane_motion_fit()
+            if fit is not None:
+                if self._lane_fit is None:
+                    self._lane_y = None              # lệch ngang tính lại theo thang đo mới
+                self._lane_fit = fit
         plan = self._lane_plan_P
-        if plan is None and self._lane_sw <= 0:  # chưa đo được trụ lần nào -> tìm lại
+        if plan is None and self._lane_sw <= 0 and self._lane_fit is None:   # chưa đo được trụ -> tìm lại
             self._enter(St.SEARCH)
             return
+        if self._lane_fit is not None:
+            vis = self._lane_fit[0]                  # đo bằng chuyển động (không phụ thuộc cỡ biển)
+        elif self._lane_sw > 0:
+            vis = self._lane_swp / self._lane_sw     # theo cỡ biển trong config / hieu_chinh.json
+        else:
+            vis = None
         if plan is None:
-            P = self._lane_swp / self._lane_sw
-        elif self._lane_nvis >= 2 and self._lane_sw > 0:   # camera đã thấy trụ -> sửa số đo trong giới hạn
-            corr = c.LANE_VISION_CORR_M
-            P = plan + clamp(self._lane_swp / self._lane_sw - plan, -corr, corr)
+            P = vis
+        elif vis is not None and (self._lane_fit is not None or self._lane_nvis >= 2):
+            corr = c.LANE_VISION_CORR_M              # camera đã thấy trụ -> sửa số đo thước trong giới hạn
+            P = plan + clamp(vis - plan, -corr, corr)
         else:
             P = plan
         self._lane_P = P
         remaining = P - c.LANE_STOP_X_M - self._s
+        if det is not None and plan is None:
+            # điểm dừng luôn ở SAU camera (trụ đã ra khỏi khung hình): còn thấy trụ thì chưa thể tới nơi
+            remaining = max(remaining, 0.05)
         self._lane_remaining = remaining
         out.distance = max(0.0, remaining)
         if remaining <= 0.02:
             self._lane_remaining = None
             self._lane_prev_P = P
             self._lane_done[self.route_idx] = P
-            log.info("Đến %s: camera đo được trụ %d lần%s", self.station_name(), self._lane_nvis,
+            if self._lane_fit is not None:           # nhớ thang đo cho các trụ sau (cùng cỡ biển)
+                K = self._lane_fit[1]
+                self._lane_K = K if self._lane_K is None else 0.5 * (self._lane_K + K)
+            fit = self._lane_fit
+            log.info("Đến %s: camera đo được trụ %d lần%s%s", self.station_name(), self._lane_nvis,
+                     "" if fit is None else f", đo bằng chuyển động {fit[2]} mẫu (biển ~{fit[1] / self.f_norm * 100:.1f} cm)",
                      "" if plan is None else f" (số đo thước {plan - self._lane_s0:.2f} m, dùng {P - self._lane_s0:.2f} m)")
             self._enter(St.WAIT)
             self._do_wait(out, dets, yaw, 0.0, blocking)
@@ -899,9 +980,11 @@ class Mission:
         if det is None and (self._lane_last_x or 0.0) > 1.2:
             v = c.V_APPROACH_MIN                # mới đo từ xa đã mất dấu -> đi chậm chờ thấy lại
         vy = 0.0
-        if fresh:
+        if fresh and self._lane_y is not None:
             err = self._lane_y - (-c.LANE_SIDE * c.LANE_OFFSET_M)
             vy = clamp(c.LANE_K_Y * err, -c.LANE_VY_MAX, c.LANE_VY_MAX)
+            if self._lane_fit is None and plan is None and self._lane_K is None:
+                vy = 0.0                            # chưa có thang đo tin được (cỡ biển có thể sai): không đi ngang
             if abs(err) > 0.08:                 # lệch ngang nhiều -> tiến chậm lại cho kịp căn
                 v = max(c.V_APPROACH_MIN, 0.5 * v)
         out.vx, out.vy, out.wz = v, vy, self._lane_wz(yaw)
