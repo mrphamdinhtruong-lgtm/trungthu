@@ -23,11 +23,25 @@ lam_sach() {   # bỏ phím lạ lẫn vào ô gõ (vd ^[S khi bấm Windows+Shi
   printf '%s' "$s"
 }
 
-co_man_hinh() { [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; }
+tim_man_hinh() {   # gõ từ remote shell (Pi Connect / SSH): trỏ về desktop của Pi nếu đang chạy
+  [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ] && return 0
+  eval "$(python - 2>/dev/null <<'EOF' | grep '^export [A-Z_]*='
+import os, shlex
+from robot.display import find_display
+e = dict(os.environ)
+find_display(e)
+for k in ("XDG_RUNTIME_DIR", "WAYLAND_DISPLAY", "DISPLAY"):
+    if e.get(k) and e.get(k) != os.environ.get(k):
+        print(f"export {k}={shlex.quote(e[k])}")
+EOF
+)"
+}
+
+co_man_hinh() { tim_man_hinh; [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; }
 
 can_man_hinh() {
-  echo "!! Mục này mở CỬA SỔ HÌNH nên phải chạy trên MÀN HÌNH Pi:"
-  echo "   Screen sharing -> bấm đúp biểu tượng ROBOT MENU trên màn hình nền."
+  echo "!! Mục này mở CỬA SỔ HÌNH nhưng Pi chưa vào màn hình desktop:"
+  echo "   cắm màn HDMI rồi khởi động lại Pi, hoặc mở Raspberry Pi Connect -> Screen sharing."
 }
 
 kiem_tra_nguon() {
@@ -191,6 +205,7 @@ while true; do
   echo "  10) THỬ PHẦN CỨNG – Phần 6: la bàn, encoder, chiều quay bánh, SAC-DOB"
   echo "  11) CHẠY ROBOT THẬT (giao diện – cần màn hình Pi / Screen sharing)"
   echo "  12) Thử mô hình YOLO bằng camera robot (in tên trạm + khoảng cách, Ctrl+C để dừng)"
+  echo "  13) CHẠY ĐẾN 3 TRẠM: hiệu chỉnh (nếu chưa) + đi thẳng dừng cạnh từng trạm, xem camera trên màn hình"
   echo "   0) Thoát"
   echo "--------------------------------------------------------------"
   read -r -p "   Gõ SỐ rồi nhấn Enter: " chon
@@ -226,8 +241,9 @@ while true; do
     10) menu_phan_cung; continue ;;
     11) if co_man_hinh; then python main.py; else can_man_hinh; fi ;;
     12) python training/test_model.py ;;
+    13) bash scripts/chay_tram.sh ;;
     0|q|Q) exit 0 ;;
-    *) echo "Chưa có mục '$chon' – gõ một số từ 0 đến 12." ;;
+    *) echo "Chưa có mục '$chon' – gõ một số từ 0 đến 13." ;;
   esac
   echo
   read -r -p "Nhấn Enter để quay lại menu..." _

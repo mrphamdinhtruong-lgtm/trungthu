@@ -87,13 +87,20 @@ def parse_args():
                     help="trụ ở bên phải / trái đường đi (mặc định theo LANE_SIDE trong config.py)")
     ap.add_argument("--lane-offset", type=float, default=None,
                     help="khoảng cách ngang từ tâm trụ tới đường giữa robot, mét (mặc định LANE_OFFSET_M)")
+    ap.add_argument("--lane-stop", type=float, default=None, metavar="MÉT",
+                    help="điểm dừng: trụ ở SAU mặt kính camera bao nhiêu mét khi dừng = khoảng cách từ camera "
+                         "lùi về điểm trên thân xe muốn thẳng hàng với trụ (mặc định 0.12, tức -LANE_STOP_X_M)")
     ap.add_argument("-v", "--verbose", action="store_true")
     return ap.parse_args()
 
 
-def apply_lane(c, side=None, offset=None) -> str:
+def apply_lane(c, side=None, offset=None, stop=None) -> str:
     """Bật chế độ làn thẳng; trả về dòng mô tả để in ra."""
     c.LANE_MODE = True
+    if stop is not None:
+        if not 0.0 <= stop <= 0.40:
+            raise SystemExit(f"--lane-stop {stop}: chỉ nhận 0 – 0.40 m (khoảng cách từ camera lùi về giữa thân xe)")
+        c.LANE_STOP_X_M = -float(stop)
     if side is not None:
         c.LANE_SIDE = 1 if side == "phai" else -1
     if offset is not None:
@@ -103,7 +110,7 @@ def apply_lane(c, side=None, offset=None) -> str:
     ben = "PHẢI" if c.LANE_SIDE > 0 else "TRÁI"
     order = " -> ".join(str(x) for x in c.ROUTE)
     return (f"CHẾ ĐỘ LÀN THẲNG: trụ ở bên {ben}, cách đường giữa robot {c.LANE_OFFSET_M:.2f} m; "
-            f"đi thẳng qua trạm {order} rồi HOÀN THÀNH")
+            f"dừng khi trụ ở sau camera {-c.LANE_STOP_X_M * 100:.0f} cm; đi thẳng qua trạm {order} rồi HOÀN THÀNH")
 
 
 AUTO_START_WINDOW_S = 60.0     # --auto-start: lỗi khởi động hết trong 60 s đầu thì vẫn tự chạy
@@ -574,7 +581,7 @@ def main() -> int:
         print(note or "Chưa hiệu chỉnh (không có hieu_chinh.json): khoảng cách trụ / quãng đường dùng số mặc định – "
               "nên đo: motor_test.py di --dai 1.0 và test_model.py --hieu-chinh 1.0", flush=True)
     if args.lane:
-        print(apply_lane(cfg, args.lane_side, args.lane_offset), flush=True)
+        print(apply_lane(cfg, args.lane_side, args.lane_offset, args.lane_stop), flush=True)
     app = RobotApp(args)
 
     def on_signal(signum, frame):

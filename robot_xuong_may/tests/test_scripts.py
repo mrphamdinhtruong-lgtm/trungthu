@@ -20,7 +20,7 @@ def test_syntax(script):
 def _fake_project(tmp_path, throttled):
     proj = tmp_path / "proj"
     (proj / "scripts").mkdir(parents=True)
-    for name in ("menu.sh", "tao_bieu_tuong.sh"):
+    for name in ("menu.sh", "tao_bieu_tuong.sh", "chay_tram.sh"):
         shutil.copy(ROOT / "scripts" / name, proj / "scripts" / name)
     venv = proj / ".venv" / "bin"
     venv.mkdir(parents=True)
@@ -63,7 +63,8 @@ def test_menu_runs_tools_and_guards_display(tmp_path):
     assert "PYTHON examples/01_xem_camera.py --frames 30" in out
     assert "PYTHON tools/motor_test.py params" in out
     assert "PYTHON training/test_model.py" in out                # mục 12 chạy được không cần màn hình
-    assert out.count("phải chạy trên MÀN HÌNH Pi") == 3          # mục 3, 7 và 11 cần màn hình
+    assert out.count("Pi chưa vào màn hình desktop") == 3        # mục 3, 7 và 11 cần màn hình
+    assert "command not found" not in out
     assert "Chưa có mục '42'" in out
 
 
@@ -186,3 +187,38 @@ def test_tu_chay_status_without_unit():
     if Path("/etc/systemd/system/robot-tu-chay.service").exists():
         pytest.skip("máy này đã bật tự chạy")
     assert r.returncode == 0 and "TẮT" in r.stdout
+
+
+def test_menu_13_runs_station_script(tmp_path):
+    proj, env = _fake_project(tmp_path, "0x0")
+    out = _menu(proj, env, "13\n\nk\nk\n\n\n0\n")            # không màn hình: chạy tiếp; bỏ qua 2 bước đo
+    assert "CHẠY ĐẾN 3 TRẠM" in out
+    assert "PYTHON main.py --fullscreen --auto-start" in out
+
+
+def _chay_tram(tmp_path, keys, calib=None, args=()):
+    env = dict(os.environ, PY="python3", CHAY_TRAM_THU="1", XDG_RUNTIME_DIR=str(tmp_path),
+               ROBOT_CALIB_FILE=str(tmp_path / "hc.json"))
+    env.pop("DISPLAY", None)
+    env.pop("WAYLAND_DISPLAY", None)
+    if calib is not None:
+        (tmp_path / "hc.json").write_text(calib)
+    r = subprocess.run([BASH, str(ROOT / "scripts" / "chay_tram.sh"), *args], input=keys, capture_output=True,
+                       text=True, env=env, timeout=60, cwd=str(ROOT))
+    assert r.returncode == 0, r.stdout + r.stderr
+    return r.stdout
+
+
+def test_chay_tram_calibrates_first_then_runs_with_screen_options(tmp_path):
+    out = _chay_tram(tmp_path, "c\nc\nc\n\n", args=("--lane-offset", "0.5"))
+    assert "KHÔNG thấy màn hình" in out
+    assert "tools/motor_test.py di --dai 1.0" in out              # chưa hiệu chỉnh -> đo quãng đường
+    assert "training/test_model.py --hieu-chinh 1.0" in out       # và khoảng cách camera
+    assert ("main.py --fullscreen --auto-start --no-compass --speed 0.6 --lane --no-floor --lane-offset 0.5"
+            in out)
+
+
+def test_chay_tram_skips_calibration_when_done(tmp_path):
+    out = _chay_tram(tmp_path, "\n\n", calib='{"odom_scale": 0.95, "marker_h_m": {"tram_1": 0.04}}')
+    assert "motor_test.py di" not in out and "--hieu-chinh" not in out
+    assert "main.py --fullscreen" in out

@@ -125,6 +125,10 @@ def test_apply_lane_cli():
     assert "TRÁI" in msg
     with pytest.raises(SystemExit):
         main.apply_lane(make_cfg(), None, 1.5)
+    c = make_cfg()
+    assert "sau camera 20 cm" in main.apply_lane(c, None, None, 0.20) and c.LANE_STOP_X_M == pytest.approx(-0.20)
+    with pytest.raises(SystemExit):
+        main.apply_lane(make_cfg(), None, None, 0.9)
 
 
 def test_speed_scale_slows_lane_search():
