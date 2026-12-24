@@ -47,19 +47,21 @@ IMG_EXT = {".jpg", ".jpeg", ".png", ".bmp"}
 
 
 def draw(frame, dets, fps, ms):
+    """Khoanh vùng trạm nhận ra (khung + nhãn 'TRAM 1  87%  0.92m') + dòng trạng thái trên cùng."""
     import cv2
+    from robot.display import draw_boxes
     h, w = frame.shape[:2]
-    fn = focal_norm(cfg.CAMERA_VFOV_DEG)
-    for d in dets:
-        x1, y1, x2, y2 = int(d.x1 * w), int(d.y1 * h), int(d.x2 * w), int(d.y2 * h)
-        col = (0, 0, 255) if d.cls in cfg.OBSTACLE_CLASSES else (0, 220, 0)
-        cv2.rectangle(frame, (x1, y1), (x2, y2), col, 2)
-        txt = f"{d.cls} {d.conf:.2f}"
-        station = next((s for s in cfg.STATIONS.values() if s["class"] == d.cls), None)
-        if station:
-            txt += f" ~{fn * station['marker_h_m'] / max(d.h, 1e-3):.2f}m"
-        cv2.putText(frame, txt, (x1, max(15, y1 - 5)), cv2.FONT_HERSHEY_SIMPLEX, 0.55, col, 2)
-    cv2.putText(frame, f"{fps:.1f} FPS  {ms:.0f} ms", (10, 25), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 255), 2)
+    n = draw_boxes(frame, dets, cfg, focal_norm(cfg.CAMERA_VFOV_DEG))
+    s = max(0.5, min(1.1, w / 900.0))
+    bar = int(34 * s / 0.7)
+    cv2.rectangle(frame, (0, 0), (w, bar), (0, 0, 0), -1)
+    msg = f"NHAN DIEN: {n} tram" if n else "KHONG THAY TRAM"
+    cv2.putText(frame, msg, (8, bar - 10), cv2.FONT_HERSHEY_SIMPLEX, s, (0, 255, 0) if n else (0, 200, 255), 2,
+                cv2.LINE_AA)
+    info = f"{fps:.1f} FPS  {ms:.0f} ms"
+    (tw, _), _ = cv2.getTextSize(info, cv2.FONT_HERSHEY_SIMPLEX, s * 0.8, 2)
+    cv2.putText(frame, info, (w - tw - 8, bar - 10), cv2.FONT_HERSHEY_SIMPLEX, s * 0.8, (255, 255, 255), 2,
+                cv2.LINE_AA)
     return frame
 
 
@@ -260,6 +262,8 @@ def main():
                     help="khoảng cách THẬT (m) từ mặt kính camera tới mặt giấy số của trụ đang đặt thẳng trước "
                          "robot (vd 1.0) -> đo 25 lần, tính lại chiều cao chữ số, lưu hieu_chinh.json")
     ap.add_argument("--so-lan", type=int, default=25, help="kèm --hieu-chinh: số lần đo lấy trung vị")
+    ap.add_argument("--no-gui", action="store_true", help="không mở cửa sổ (chỉ in chữ / xem qua --web)")
+    ap.add_argument("--fullscreen", action="store_true", help="cửa sổ camera kín màn hình")
     args = ap.parse_args()
     note = apply_file(cfg, PROJECT_DIR)
     if note:
@@ -275,7 +279,22 @@ def main():
     if args.eval:
         evaluate(det, Path(args.eval), args.split)
         return
-    gui = bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY") or os.name == "nt")
+    from robot.display import find_display
+    screen = "" if (args.no_gui or args.hieu_chinh > 0) else find_display()
+    gui = bool(screen)
+    if gui:
+        try:
+            cv2.namedWindow("test", cv2.WINDOW_NORMAL)
+            cv2.resizeWindow("test", 960, 720)
+            if args.fullscreen:
+                cv2.setWindowProperty("test", cv2.WND_PROP_FULLSCREEN, cv2.WINDOW_FULLSCREEN)
+            print(f"Cửa sổ camera hiện trên MÀN HÌNH CỦA PI ({screen}). Thoát: Ctrl+C ở đây hoặc Esc trên bàn phím Pi.")
+        except cv2.error as exc:
+            print(f"Không mở được cửa sổ trên màn hình {screen} ({exc}) – chỉ in chữ.")
+            gui = False
+    elif not args.no_gui and args.hieu_chinh <= 0:
+        print("Không thấy màn hình: Pi chưa chạy desktop / chưa cắm màn HDMI -> chỉ in chữ "
+              "(xem ảnh có khung qua laptop: thêm --web 8000).")
     src = Path(args.source)
     if args.source != "camera" and src.is_dir():
         files = sorted(p for p in src.iterdir() if p.suffix.lower() in IMG_EXT)
@@ -313,6 +332,7 @@ def main():
         print(f"THU DỮ LIỆU '{args.label}': ảnh gốc vào {raw_dir} (đang có {raw_n} ảnh). "
               f"Chỉ để 1 trụ {args.label} trong khung; đổi khoảng cách 0,5–2,5 m, xoay robot trái/phải.")
     calib = CalibCollector(args.hieu_chinh, args.so_lan) if args.hieu_chinh > 0 else None
+    next_print = 0.0
     try:
         while True:
             frame, _ = cam.read()
@@ -350,8 +370,9 @@ def main():
                 cv2.imshow("test", draw(frame.copy(), dets, fps, det.last_ms))
                 if cv2.waitKey(1) & 0xFF == 27:
                     break
-            elif calib is None:
-                print(f"{fps:5.1f} FPS {det.last_ms:5.0f} ms", describe(dets))
+            if calib is None and (not gui or now >= next_print):
+                next_print = now + 1.0                  # có cửa sổ: vẫn in chữ mỗi 1 s để xem ở remote shell
+                print(f"{fps:5.1f} FPS {det.last_ms:5.0f} ms", describe(dets), flush=True)
     except KeyboardInterrupt:
         pass
     finally:

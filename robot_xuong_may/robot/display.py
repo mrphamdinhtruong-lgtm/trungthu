@@ -28,6 +28,90 @@ from .mission import MissionOutput, St
 
 log = logging.getLogger("display")
 
+
+def find_display(env=None, uid=None, x11_dir: str = "/tmp/.X11-unix") -> str:
+    """Lệnh gõ từ remote shell (Raspberry Pi Connect / SSH) không có DISPLAY nên cửa sổ không hiện.
+    Nếu Pi đang chạy desktop (màn HDMI hoặc chia sẻ màn hình Pi Connect): tự trỏ về màn hình đó.
+    Trả về mô tả màn hình tìm được ('' = không có màn hình nào)."""
+    env = os.environ if env is None else env
+    if os.name == "nt":
+        return "Windows"
+    if env.get("DISPLAY") or env.get("WAYLAND_DISPLAY"):
+        return env.get("WAYLAND_DISPLAY") or env.get("DISPLAY")
+    found = []
+    getuid = getattr(os, "getuid", None)
+    rt = env.get("XDG_RUNTIME_DIR") or (f"/run/user/{uid if uid is not None else getuid()}" if getuid else "")
+    try:
+        socks = sorted(n for n in os.listdir(rt) if n.startswith("wayland-") and not n.endswith(".lock"))
+    except OSError:
+        socks = []
+    if socks:
+        env["XDG_RUNTIME_DIR"] = rt
+        env["WAYLAND_DISPLAY"] = socks[0]
+        found.append(f"Wayland {socks[0]}")
+    if os.path.exists(os.path.join(x11_dir, "X0")):
+        env["DISPLAY"] = ":0"                      # X11 / XWayland (OpenCV bản Qt cần DISPLAY)
+        found.append("X :0")
+    return ", ".join(found)
+
+
+STATION_COLORS = [(0, 230, 0), (255, 200, 0), (255, 0, 255), (0, 200, 255)]   # BGR: lá, xanh trời, tím, cam
+
+
+def draw_boxes(img, dets: Sequence[Detection], cfg, f_norm: Optional[float] = None, target_cls: str = "",
+               strong=()) -> int:
+    """KHOANH VÙNG NHẬN DIỆN lên ảnh BGR (vẽ tại chỗ): khung dày + 4 góc đậm + nhãn nền đặc
+    'TRAM 1  87%  0.92m'. target_cls: trạm đang tới (khung dày nhất). Trả về số trạm thấy được."""
+    import cv2
+    h, w = img.shape[:2]
+    scale = max(0.45, min(1.2, w / 900.0))
+    base = max(2, int(round(w / 320)))
+    n_station = 0
+    by_cls = {st["class"]: (sid, st) for sid, st in cfg.STATIONS.items()}
+    labels = []                                                  # vẽ nhãn SAU tất cả khung, không chồng nhau
+    for d in sorted(dets, key=lambda e: e.conf):                 # khung tin cậy cao vẽ sau (nằm trên)
+        x1, y1 = int(max(0.0, d.x1) * w), int(max(0.0, d.y1) * h)
+        x2, y2 = int(min(1.0, d.x2) * w) - 1, int(min(1.0, d.y2) * h) - 1
+        if d.cls in by_cls:
+            sid, st = by_cls[d.cls]
+            n_station += 1
+            color = STATION_COLORS[(int(sid) - 1) % len(STATION_COLORS)] if isinstance(sid, int) else (0, 230, 0)
+            label = f"TRAM {sid}  {d.conf * 100:.0f}%"
+            if f_norm:
+                label += f"  {f_norm * st['marker_h_m'] / max(d.h, 1e-3):.2f}m"
+        elif d.cls in getattr(cfg, "OBSTACLE_CLASSES", ()):
+            color, label = (0, 0, 255), f"VAT CAN {d.conf * 100:.0f}%"
+        else:
+            color, label = (200, 200, 200), f"{strip_accents(d.cls)} {d.conf * 100:.0f}%"
+        thick = base + 1 if (d.cls == target_cls or d in strong) else base
+        cv2.rectangle(img, (x1, y1), (x2, y2), color, thick)
+        c = max(8, int(0.25 * min(x2 - x1, y2 - y1)))             # 4 góc đậm cho dễ nhìn từ xa
+        for (px, py, dx, dy) in ((x1, y1, 1, 1), (x2, y1, -1, 1), (x1, y2, 1, -1), (x2, y2, -1, -1)):
+            cv2.line(img, (px, py), (px + dx * c, py), color, thick + 3)
+            cv2.line(img, (px, py), (px, py + dy * c), color, thick + 3)
+        labels.append((label, color, x1, y1, x2, y2))
+    placed = []
+    for label, color, x1, y1, x2, y2 in reversed(labels):        # nhãn tin cậy cao được chỗ đẹp trước
+        (tw, th), bl = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, scale, 2)
+        lh = th + bl + 6
+        lx = max(0, min(x1, w - tw - 8))
+        # chỗ đặt nhãn: trên khung, dưới khung, rồi lùi dần lên trên cho tới khi không đè nhãn khác
+        cands = [y1 - 2, y2 + lh + 2] + [y1 - 2 - k * (lh + 2) for k in range(1, 6)]
+        ly = None
+        for c in cands:
+            if c - lh < 0 or c > h:
+                continue
+            box = (lx, c - lh, lx + tw + 8, c)
+            if not any(box[0] < q[2] and q[0] < box[2] and box[1] < q[3] and q[1] < box[3] for q in placed):
+                ly = c
+                break
+        if ly is None:
+            ly = min(h, max(lh, y1 - 2))
+        placed.append((lx, ly - lh, lx + tw + 8, ly))
+        cv2.rectangle(img, (lx, ly - lh), (lx + tw + 8, ly), color, -1)
+        cv2.putText(img, label, (lx + 4, ly - bl - 3), cv2.FONT_HERSHEY_SIMPLEX, scale, (0, 0, 0), 2, cv2.LINE_AA)
+    return n_station
+
 FONT_CANDIDATES = (
     "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
     "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
@@ -112,6 +196,8 @@ class Display:
         self.gui = gui
         self.station_names = {k: v.get("name", f"TRẠM {k}") for k, v in cfg.STATIONS.items()}
         self.geom = CameraGeometry.from_config(cfg)
+        from .common import focal_norm
+        self.f_norm = focal_norm(cfg.CAMERA_VFOV_DEG)     # để ghi khoảng cách lên nhãn khung
         self._last_console = ("", 0.0)
         self._fonts: Dict[int, object] = {}
         self._font_path = self._find_font(cfg.FONT_PATH)
@@ -126,14 +212,20 @@ class Display:
                 log.warning("Không mở được LCD 16x2: %s", exc)
         if self.gui:
             import cv2
-            if os.name != "nt" and not os.environ.get("DISPLAY") and not os.environ.get("WAYLAND_DISPLAY"):
-                log.warning("Không có màn hình (DISPLAY) -> chuyển sang chế độ console")
+            screen = find_display()
+            if not screen:
+                log.warning("Không có màn hình (Pi chưa chạy desktop / chưa cắm màn) -> chuyển sang chế độ console")
                 self.gui = False
             else:
-                cv2.namedWindow(self.WIN, cv2.WINDOW_NORMAL)
-                cv2.resizeWindow(self.WIN, self.W, self.H)
-                if fullscreen:
-                    cv2.setWindowProperty(self.WIN, cv2.WND_PROP_FULLSCREEN, cv2.WINDOW_FULLSCREEN)
+                try:
+                    cv2.namedWindow(self.WIN, cv2.WINDOW_NORMAL)
+                    cv2.resizeWindow(self.WIN, self.W, self.H)
+                    if fullscreen:
+                        cv2.setWindowProperty(self.WIN, cv2.WND_PROP_FULLSCREEN, cv2.WINDOW_FULLSCREEN)
+                    log.info("Giao diện hiện trên màn hình: %s", screen)
+                except cv2.error as exc:
+                    log.warning("Không mở được cửa sổ trên màn hình %s (%s) -> chế độ console", screen, exc)
+                    self.gui = False
 
     # ----------------------------------------------------------------
     @staticmethod
@@ -208,21 +300,8 @@ class Display:
             cam = cv2.resize(frame, (cam_w, cam_h))
         self._draw_floor(cam, info.get("free"), cam_w, cam_h)
         tgt_cls = self.cfg.STATIONS[out.station]["class"] if out.station in self.cfg.STATIONS else ""
-        for d in dets:
-            x1, y1, x2, y2 = int(d.x1 * cam_w), int(d.y1 * cam_h), int(d.x2 * cam_w), int(d.y2 * cam_h)
-            if d.cls in self.cfg.OBSTACLE_CLASSES:
-                color = (0, 0, 255) if (out.obstacle_det is not None and d is out.obstacle_det) else (0, 140, 255)
-            elif d.cls == tgt_cls:
-                color = (0, 220, 0)
-            else:
-                color = (200, 200, 200)
-            thick = 3 if (d is out.target_det or d is out.obstacle_det) else 1
-            cv2.rectangle(cam, (x1, y1), (x2, y2), color, thick)
-            label = f"{d.cls} {d.conf:.2f}"
-            (tw, th), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.5, 1)
-            ly = y1 if y1 >= th + 6 else y1 + th + 6          # sát mép trên -> ghi nhãn bên trong khung
-            cv2.rectangle(cam, (x1, ly - th - 6), (x1 + tw + 4, ly), color, -1)
-            cv2.putText(cam, label, (x1 + 2, ly - 4), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 0, 0), 1)
+        strong = tuple(x for x in (out.target_det, out.obstacle_det) if x is not None)
+        draw_boxes(cam, dets, self.cfg, self.f_norm, target_cls=tgt_cls, strong=strong)
         cv2.drawMarker(cam, (cam_w // 2, cam_h // 2), (255, 255, 255), cv2.MARKER_CROSS, 16, 1)
 
         # ---- khung tổng (Pillow, chữ tiếng Việt) ----
