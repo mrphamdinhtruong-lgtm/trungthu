@@ -1,0 +1,13 @@
+# ---- Laptop / máy Windows (trên Raspberry Pi dùng requirements-pi.txt qua scripts/install_pi.sh) ----
+# (Raspberry Pi: numpy/opencv/picamera2 lấy từ apt, KHÔNG cài bằng file này)
+numpy
+opencv-python
+pillow
+pyserial
+smbus2
+onnxruntime          # chạy models/best.onnx (KHÔNG cần torch trên Pi)
+matplotlib           # vẽ đồ thị trong tools/
+RPLCD                # (tùy chọn) LCD 16x2 I2C
+gpiozero             # (có sẵn trên Pi OS) nút nhấn / còi
+pytest               # kiểm thử phần mềm
+# ultralytics        # CHỈ cần nếu muốn chạy trực tiếp best.pt / NCNN, hoặc xuất ONNX ngay trên Pi
