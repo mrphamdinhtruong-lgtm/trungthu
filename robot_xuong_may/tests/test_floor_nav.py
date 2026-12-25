@@ -132,3 +132,21 @@ def test_obstacle_memory_keeps_points_beside_robot():
     mem.update(np.array([0.3]), np.array([0.4]), (0.0, 0.0, 0.0), 2.0)
     mem.update(np.zeros(0), np.zeros(0), (0.0, 0.0, 0.0), 20.0)
     assert mem.recall((0.0, 0.0, 0.0))[0].size == 0
+
+
+@pytest.mark.parametrize("kind", ["tile", "pattern", "concrete"])
+@pytest.mark.parametrize("box", [
+    (1.0, 0.16, 0.12, 0.12),       # vật chỉ lấn MỘT PHẦN vào làn (mép làn), không che hết camera
+    (0.9, 0.0, 0.10, 0.10),        # vật nhỏ 10 cm giữa đường
+    (1.4, -0.12, 0.15, 0.15),      # vật ở xa, lệch phải trong làn
+    (0.7, 0.05, 0.25, 0.30),       # vật to ở gần
+])
+def test_any_object_in_lane_detected_without_covering_camera(kind, box):
+    """Vật trong làn robot (cao từ ~8 cm) là vật cản – không cần che hết camera, chỉ cần lọt vào làn đường."""
+    cfg, g = detector("auto")
+    fd = FloorDetector(cfg, g)
+    fd.process(render(kind, g, seed=1))
+    X, Y, w, h = box
+    fs = fd.process(render(kind, g, boxes=[(X, Y, w, h, RED)], seed=2))
+    d = fs.nearest_in_lane(0.22)
+    assert d < X + 0.25, (d, box)
