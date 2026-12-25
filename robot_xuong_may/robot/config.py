@@ -220,6 +220,11 @@ LANE_VY_MAX = 0.08                  # Tốc độ đi ngang tối đa khi căn k
 LANE_K_Y = 0.6                      # Độ lợi căn ngang (m/s trên 1 m sai lệch)
 LANE_SLOW_M = 0.60                  # Còn quãng này tới điểm dừng thì giảm dần tốc độ về V_APPROACH_MIN
 LANE_W_MAX = 0.30                   # Giới hạn tốc độ quay khi giữ hướng thẳng (rad/s)
+LANE_STRAFE = False                 # True: đi ngang để căn đúng LANE_OFFSET_M tới trụ. False (thật): CHỈ ĐI THẲNG –
+                                    # đặt robot song song hàng trụ ngay từ đầu (đi ngang theo ước lượng camera làm robot lắc)
+LANE_HOLD_ODOM = False              # Không có la bàn: True = giữ hướng theo góc tính từ encoder (encoder 1 kênh nhiễu ->
+                                    # robot lắc trái/phải). False = không xoay, để bộ ĐK tốc độ 4 bánh tự giữ thẳng
+LANE_OBST_ON_FRAMES = 3             # Làn thẳng: thấy vật cản trong làn bấy nhiêu khung liên tiếp mới dừng (chống báo giả)
 LANE_ANY_CLASS = True               # Trụ mang số BẤT KỲ (tram_1/2/3) đều tính là "trụ kế tiếp": thứ tự trạm đã biết
                                     # (trụ gần nhất phía trước), nên mô hình đọc nhầm số 1↔2↔3 robot vẫn dừng đúng trụ
 LANE_CONF = 0.20                    # Ngưỡng tin cậy nhận trụ ở chế độ làn (thấp hơn STATION_CONF: camera robot ban đêm

@@ -94,7 +94,7 @@ def test_lane_stops_beside_each_pillar_without_turning():
 
 
 def test_lane_corrects_lateral_offset():
-    cfg = lane_cfg()
+    cfg = lane_cfg(LANE_STRAFE=True)                 # tùy chọn: căn ngang theo camera (mặc định tắt trên robot thật)
     arrivals, m, world, max_th, states, stations = run_lane(cfg, y0=0.15, first=1.8)   # đặt robot lệch 15 cm
     check_arrivals(arrivals, stations, cfg)
 
@@ -322,3 +322,64 @@ def test_lane_stops_right_even_with_wrong_marker_calibration(scale):
     arrivals, m, *_, stations = run_lane(world_cfg, first=1.8, spacing=1.4, mission_cfg=robot_cfg, h_noise=0.05,
                                          station_range=2.6)
     check_arrivals(arrivals, stations, world_cfg, tol_x=0.15, tol_y=0.12)
+
+
+
+def test_lane_default_drives_straight_without_sideways_or_turning(monkeypatch):
+    """Robot thật lắc trái/phải: mặc định làn thẳng CHỈ ĐI THẲNG – không đi ngang, không xoay theo encoder."""
+    import robot.mission as M
+    cmds = []
+    orig = M.Mission.update
+
+    def spy(self, *a, **k):
+        out = orig(self, *a, **k)
+        cmds.append((out.state, out.vx, out.vy, out.wz))
+        return out
+    monkeypatch.setattr(M.Mission, "update", spy)
+    cfg = lane_cfg()
+    assert cfg.LANE_STRAFE is False and cfg.LANE_HOLD_ODOM is False
+    arrivals, m, *_, stations = run_lane(cfg, first=1.8, spacing=1.4, compass=False, floor=False)
+    assert [a[0] for a in arrivals] == [1, 2, 3]
+    moving = [c for c in cmds if c[0] in (M.St.SEARCH, M.St.APPROACH)]
+    assert moving and max(abs(c[2]) for c in moving) == 0.0 and max(abs(c[3]) for c in moving) == 0.0
+
+
+def test_lane_stops_for_obstacle_in_path_then_resumes():
+    """Robot thật leo lên vật cản (đã tắt dò sàn). Mặc định tự chạy BẬT dò sàn: vật lạ (mô hình chưa học) nằm
+    giữa làn -> DỪNG trước vật, dọn đi -> chạy tiếp đến trạm. Trụ trạm bên cạnh làn không bị coi là vật cản."""
+    import random
+    cfg = lane_cfg()
+    kin = MecanumKinematics.from_config(cfg)
+    link = SimLink(cfg)
+    stations = {sid: (1.8 + 1.4 * i, -0.4) for i, sid in enumerate(cfg.ROUTE)}
+    world = SimWorld(cfg, kin, stations=stations, seed=3, station_range=2.6)
+    world.add_box(1.0, 0.0, r=0.12, h=0.15, cls="hop_giay")      # hộp giấy giữa đường (YOLO không biết)
+    m = Mission(cfg)
+    m.update(0.0, [])
+    m.start()
+    t, dt, rnd = 0.0, 0.25, random.Random(1)
+    stop_x, removed_at, arrivals, min_gap = None, None, [], float("inf")
+    while t < 120 and m.state != St.DONE and len(arrivals) < 1:
+        dets = [d for d in world.detections() if d.cls != "hop_giay"]
+        out = m.update(t, dets, None, {}, free=world.free_space(), pose=(world.x, world.y, world.th))
+        if world.obstacles:
+            min_gap = min(min_gap, 1.0 - 0.12 - world.x)
+        if m.state == St.OBSTACLE and stop_x is None:
+            stop_x = world.x
+        if stop_x is not None and removed_at is None and t > 15:
+            world.obstacles.clear()                              # người dọn vật cản
+            removed_at = t
+        if out.beep == "arrive":
+            arrivals.append((out.station, world.x))
+        if out.drive:
+            link.send_wheels(kin.inverse(out.vx, out.vy, out.wz))
+        else:
+            link.stop()
+        for _ in range(5):
+            link.step(dt / 5)
+            world.step(dt / 5, link.telemetry.rpm)
+        t += dt + 0.0 * rnd.random()
+    assert stop_x is not None, "không dừng trước vật cản"
+    assert min_gap > 0.2, f"robot tới quá sát vật cản ({min_gap:.2f} m)"
+    assert removed_at is not None and arrivals and arrivals[0][0] == 1, arrivals
+    assert abs(arrivals[0][1] - (1.8 + 0.12)) < 0.2

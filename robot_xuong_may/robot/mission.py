@@ -514,7 +514,10 @@ class Mission:
             self._last_obst_t = now
         else:
             self._obst_frames = 0
-        blocking = self._obst_frames >= self.cfg.OBST_ON_FRAMES
+        on_frames = self.cfg.OBST_ON_FRAMES
+        if self.lane:
+            on_frames = max(on_frames, int(getattr(self.cfg, "LANE_OBST_ON_FRAMES", on_frames)))
+        blocking = self._obst_frames >= on_frames
         check = self.state in (St.SEARCH, St.FOLLOW, St.APPROACH) and (
             self.state != St.SEARCH or self.cfg.OBST_CHECK_IN_SEARCH)
         if check and blocking:
@@ -736,7 +739,7 @@ class Mission:
         """Giữ hướng thẳng như lúc nhấn START: la bàn nếu có, không thì góc odometry."""
         if yaw is not None:
             h, src = float(yaw), "yaw"
-        elif self._pose is not None:
+        elif self._pose is not None and getattr(self.cfg, "LANE_HOLD_ODOM", False):
             h, src = math.degrees(self._pose[2]), "pose"
         else:
             return 0.0
@@ -980,7 +983,7 @@ class Mission:
         if det is None and (self._lane_last_x or 0.0) > 1.2:
             v = c.V_APPROACH_MIN                # mới đo từ xa đã mất dấu -> đi chậm chờ thấy lại
         vy = 0.0
-        if fresh and self._lane_y is not None:
+        if fresh and self._lane_y is not None and getattr(c, "LANE_STRAFE", False):
             err = self._lane_y - (-c.LANE_SIDE * c.LANE_OFFSET_M)
             vy = clamp(c.LANE_K_Y * err, -c.LANE_VY_MAX, c.LANE_VY_MAX)
             if self._lane_fit is None and plan is None and self._lane_K is None:

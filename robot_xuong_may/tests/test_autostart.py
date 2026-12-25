@@ -89,5 +89,5 @@ def test_service_defaults_auto_start_with_countdown():
     s = (ROOT / "scripts" / "tu_chay.sh").read_text(encoding="utf-8")
     m = re.search(r'^DEFAULT_ARGS="([^"]+)"', s, re.M)
     assert m and "--auto-start" in m.group(1) and "--start-delay 10" in m.group(1)
-    assert "--lane" in m.group(1) and "--no-compass" in m.group(1)
+    assert "--lane" in m.group(1) and "--no-compass" in m.group(1) and "--no-floor" not in m.group(1)
     assert "ExecStart=/bin/bash $DIR/scripts/tu_chay.sh _run $ARGS" in s

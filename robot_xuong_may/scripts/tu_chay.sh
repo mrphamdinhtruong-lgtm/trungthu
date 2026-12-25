@@ -10,7 +10,9 @@
 #    bash scripts/tu_chay.sh log        xem robot đang làm gì (Ctrl+C để thoát xem, robot vẫn chạy)
 #    bash scripts/tu_chay.sh trangthai  đang bật / tắt, đang chạy hay không
 #
-#  Mặc định chạy: main.py --auto-start --start-delay 10 --no-compass --speed 0.6 --lane --no-floor --web 8000
+#  Mặc định chạy: main.py --auto-start --start-delay 10 --no-compass --speed 0.6 --lane --web 8000
+#  (CÓ dò vật cản bằng camera: vật trong làn đường trước robot -> DỪNG chờ, dọn xong tự chạy tiếp;
+#   báo vật cản giả liên tục thì tắt dò: bash scripts/tu_chay.sh bat --no-floor)
 #  + tự hiện toàn màn hình nếu Pi có màn hình (không có thì vẫn chạy, xem qua http://<IP Pi>:8000)
 #  Thêm tùy chọn, ví dụ:  bash scripts/tu_chay.sh bat --no-floor --lane-side trai
 # =============================================================================
@@ -20,7 +22,7 @@ SVC=robot-tu-chay
 UNIT=/etc/systemd/system/$SVC.service
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ME="${SUDO_USER:-$(id -un)}"        # lỡ chạy bằng sudo vẫn dùng tài khoản thường
-DEFAULT_ARGS="--auto-start --start-delay 10 --no-compass --speed 0.6 --lane --no-floor --web 8000"
+DEFAULT_ARGS="--auto-start --start-delay 10 --no-compass --speed 0.6 --lane --web 8000"
 
 cmd="${1:-trangthai}"
 [ $# -gt 0 ] && shift
